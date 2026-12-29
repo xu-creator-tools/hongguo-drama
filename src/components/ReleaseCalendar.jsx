@@ -1,9 +1,10 @@
-import { t, useLanguage } from '../i18n';
+import { t, translateMetric, useLanguage } from '../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { publicDateKey, readLocalLibrary, removeLocalSeries, saveLocalSeries, subscribeLocalLibrary } from '../localLibrary';
 import OfficialFavorites from './OfficialFavorites';
 import SeriesDetailDrawer from './SeriesDetailDrawer';
 import SeriesCardMeta from './SeriesCardMeta';
+import { formatRatingText, formatHeatText } from './seriesMetrics.mjs';
 import './ReleaseCalendar.css';
 
 export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, opening = '', active = true, embedded = false }) {
@@ -83,11 +84,12 @@ export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, open
     }
   };
 
-  const row = item => <li key={item.id} className="release-row">
+  const row = item => (
+    <li key={item.id} className="release-row">
     <div className="release-poster" aria-hidden="true"><span>{t("暂无海报")}</span>{item.cover && <img key={item.cover} src={item.cover} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = 'none'; }} />}</div>
     <div className="release-title">
       <strong>{item.title}</strong>
-      <SeriesCardMeta item={item} />
+      <SeriesCardMeta item={item} ratingText={formatRatingText(item.rating)} heatText={formatHeatText(item)} />
       {!item.published_at && <span>{t(item.date ? `首次公开 ${item.date}` : '暂无首次公开时间')}</span>}
     </div>
     <div className="release-row-actions">
@@ -100,7 +102,8 @@ export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, open
       <button type="button" className="btn btn-sm" disabled={!onPlay || !!opening || !active} aria-label={t(`播放《${item.title}》`)} onClick={() => onPlay?.({ seriesId: item.id, title: item.title })}>{t(opening === item.id ? '打开中…' : '播放')}</button>
       <button type="button" className="btn btn-sm btn-outline" disabled={!active} aria-label={t(`查看《${item.title}》详情`)} onClick={() => openDetail({ ...item, series_id: item.id, series_title: item.title, cover: item.cover || '' })}>{t("详情")}</button>
     </div>
-  </li>;
+  </li>
+  );
 
   return <section className={`release-calendar${embedded ? ' is-embedded' : ''}`}>
     {!embedded && <header><h2>{t("收藏与上新")}</h2><p className="page-description">{t("按已浏览剧集的首播日期整理；也可查看本机收藏与红果账号的官方收藏。")}</p></header>}

@@ -3,6 +3,7 @@
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
 const { cleanTitle, normalizeCelebrities, normalizeTagInfo, normalizeRecTags } = require('./hongguo-app-search');
 const { catalogCover } = require('./hongguo-app-catalog');
+const { parseSecondaryMetrics } = require('./hongguo-new-dramas');
 
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
 const REQUEST_TIMEOUT_MS = 8000;
@@ -46,15 +47,8 @@ function newReleaseFromRow(row) {
   addLabel(row.tag_info?.text);
   for (const item of Array.isArray(row.sub_title_list) ? row.sub_title_list : []) addLabel(item?.content);
   const releasedToday = labels.includes('今日上新');
-  let rating = null;
-  for (const key of ['rating', 'score', 'series_score', 'book_score']) {
-    const raw = row[key];
-    if (raw == null || raw === '') continue;
-    const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*分?$/);
-    const n = m ? Number(m[1]) : NaN;
-    if (Number.isFinite(n) && n > 0 && n <= 10) { rating = Math.round(n * 10) / 10; break; }
-  }
-  const heatText = labels.find(label => /[\d.,]+\s*[万亿]?\s*(?:热度|在看|播放|人看)/.test(label)) || '';
+  const metrics = parseSecondaryMetrics(row);
+  const heatText = metrics.heat || labels.find(label => /[\d.,]+\s*[万亿]?\s*(?:热度|在看|播放|人看)/.test(label)) || '';
   const detail = row.video_detail && typeof row.video_detail === 'object' ? row.video_detail : {};
   const recordNumber = cleanTitle(detail.record_info?.record_number ?? row.record_info?.record_number ?? detail.record_number ?? '');
   const copyright = cleanTitle(row.copyright ?? detail.copyright ?? '');
@@ -64,6 +58,7 @@ function newReleaseFromRow(row) {
   const vertical = typeof row.vertical === 'boolean' ? row.vertical : (typeof detail.vertical === 'boolean' ? detail.vertical : null);
   const rawPlay = row.play_cnt ?? detail.series_play_cnt ?? row.series_play_cnt ?? row.play_count;
   const playCount = rawPlay !== null && rawPlay !== undefined && rawPlay !== '' && typeof rawPlay !== 'boolean' && Number.isFinite(Number(rawPlay)) && Number(rawPlay) >= 0 ? Math.floor(Number(rawPlay)) : null;
+  const resolvedPlayCount = metrics.play_count > 0 ? metrics.play_count : playCount;
   const tagInfo = normalizeTagInfo(row.tag_info ?? detail.video_tag_info);
   const recTags = normalizeRecTags(row.rec_tags);
   const rawCreate = Number(row.create_time ?? detail.create_time);
@@ -75,14 +70,17 @@ function newReleaseFromRow(row) {
     episode_count: parseSearchInteger(row.episode_cnt) || 0,
     description: cleanTitle(row.video_desc || row.series_intro),
     tags: labels.filter(label => label !== '新剧' && label !== '今日上新').slice(0, 4),
-    ...(rating !== null ? { rating } : {}),
+    ...(metrics.rating != null ? { rating: metrics.rating } : {}),
     ...(heatText ? { heat: heatText } : {}),
     ...(recordNumber ? { record_number: recordNumber } : {}),
     ...(copyright ? { copyright } : {}),
     ...(celebrities.length ? { celebrities } : {}),
     ...(duration !== null ? { duration } : {}),
     ...(vertical !== null ? { vertical } : {}),
-    ...(playCount !== null ? { play_count: playCount } : {}),
+    ...(resolvedPlayCount !== null ? { play_count: resolvedPlayCount } : {}),
+    ...(metrics.favorite_count > 0 ? { favorite_count: metrics.favorite_count } : {}),
+    ...(metrics.like_count > 0 ? { like_count: metrics.like_count } : {}),
+    ...(metrics.season_badge ? { season_badge: metrics.season_badge } : {}),
     ...(tagInfo ? { tag_info: tagInfo } : {}),
     ...(recTags.length ? { rec_tags: recTags } : {}),
     ...(createTime !== null ? { create_time: createTime } : {}),
@@ -112,9 +110,15 @@ function collectRows(rows) {
     if (existing.duration == null && item.duration != null) existing.duration = item.duration;
     if (existing.vertical == null && item.vertical != null) existing.vertical = item.vertical;
     if (existing.play_count == null && item.play_count != null) existing.play_count = item.play_count;
+    else if (!existing.play_count && item.play_count > 0) existing.play_count = item.play_count;
     if (!existing.tag_info && item.tag_info) existing.tag_info = item.tag_info;
     if ((!existing.rec_tags || !existing.rec_tags.length) && item.rec_tags?.length) existing.rec_tags = item.rec_tags;
     if (existing.create_time == null && item.create_time != null) existing.create_time = item.create_time;
+    if (existing.rating == null && item.rating != null) existing.rating = item.rating;
+    if (!existing.heat && item.heat) existing.heat = item.heat;
+    if (!existing.favorite_count && item.favorite_count > 0) existing.favorite_count = item.favorite_count;
+    if (!existing.like_count && item.like_count > 0) existing.like_count = item.like_count;
+    if (!existing.season_badge && item.season_badge) existing.season_badge = item.season_badge;
   }
   return [...seen.values()];
 }

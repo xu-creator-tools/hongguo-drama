@@ -1,10 +1,14 @@
-import { t, useLanguage } from '../i18n';
+import { t, translateMetric, useLanguage } from '../i18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Play, RefreshCw } from './icons';
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { loadRandomPool, pickRandomDrama, playRecommendedDrama } from './randomDramaModel.mjs';
 import SeriesCardMeta from './SeriesCardMeta';
+import {
+  formatRatingText,
+  formatHeatText,
+} from './seriesMetrics.mjs';
 import './RandomDrama.css';
 
 export function DramaPoster({ item, className = '' }) {
@@ -121,7 +125,12 @@ export default function RandomDrama({ active, refreshKey = 0, onNavigate }) {
         <DramaPoster item={selected} />
         <div className="random-drama-result-copy"><p className="drama-source-label">{sourceLabel(selected.source)}{t(" · 随机抽取")}</p>
           <h3>{selected.series_title}</h3>
-          <SeriesCardMeta item={selected} heatText={selected.heat || ''} maxTags={3} />
+          <SeriesCardMeta
+            item={selected}
+            ratingText={formatRatingText(selected.rating)}
+            heatText={formatHeatText(selected) || selected.heat || ''}
+            maxTags={3}
+          />
           <div className="random-drama-actions">
             <button className="btn btn-primary" disabled={resolving || shaking} onClick={play}><Play size={16} />{t(resolving ? '正在打开…' : '在剧库播放')}</button>
             <button className="btn btn-outline" disabled={resolving || shaking} onClick={draw}><RefreshCw size={15} />{t("再抽一次")}</button>

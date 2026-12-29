@@ -1340,3 +1340,189 @@ test('win-portable-updater prefers original-fs when running inside Electron', as
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('portable bridge outlives its launcher and clears Electron Node mode before launching the helper', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg bridge '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const exe = path.join(dir, 'runtime.exe');
+  fs.copyFileSync(process.execPath, exe);
+  for (const name of ['icudtl.dat', 'v8_context_snapshot.bin']) fs.writeFileSync(path.join(dir, name), '');
+  const launcher = path.join(dir, 'launcher.cjs');
+  const helper = path.join(dir, 'helper.cjs');
+  const done = path.join(dir, 'done');
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(helper, `
+    const fs = require('node:fs');
+    const [pid, result] = process.argv.slice(2);
+    const deadline = Date.now() + 5000;
+    const timer = setInterval(() => {
+      if (Date.now() > deadline) process.exit(2);
+      try { process.kill(Number(pid), 0); } catch (e) {
+        if (e.code !== 'ESRCH') throw e;
+        clearInterval(timer);
+        fs.writeFileSync(result, JSON.stringify([process.env.ELECTRON_RUN_AS_NODE, process.env.HG_UPDATE_BRIDGE_DIR]));
+      }
+    }, 40);
+  `);
+  fs.writeFileSync(launcher, `
+    const [modulePath, exe, helper, result, log] = process.argv.slice(2);
+    require(modulePath).preparePortableBridge(exe, __dirname).then(({ launch }) => {
+      const child = launch(process.execPath, [helper, String(process.pid), result],
+        { cwd: __dirname, env: { ...process.env, HG_LOG_FILE: log } });
+      child.unref();
+    });
+  `);
+  const result = spawnSync(process.execPath, [launcher, require.resolve('./win-portable-updater'), exe, helper, done, log],
+    { timeout: 15000, windowsHide: true });
+  assert.equal(result.status, 0, String(result.stderr));
+  await waitFor(() => fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('exit=0'), 10000);
+  const [nodeMode, folder] = JSON.parse(fs.readFileSync(done, 'utf8'));
+  assert.equal(nodeMode, null);
+  assert.match(folder, /^hongguo-bridge-[a-zA-Z0-9]{6}$/);
+});
+
+test('missing Electron runtime file cleans the incomplete bridge without touching other files', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-incomplete-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exe = path.join(dir, 'runtime.exe');
+  fs.writeFileSync(exe, 'test');
+  await assert.rejects(require('./win-portable-updater').preparePortableBridge(exe, dir), { code: 'ENOENT' });
+  assert.deepEqual(fs.readdirSync(dir), ['runtime.exe']);
+});
+
+test('cleanupPreviousBridge deletes injected env var, removes named bridge, sweeps aged bridges, and keeps fresh or unrelated dirs', async t => {
+  const { cleanupPreviousBridge } = require('./win-portable-updater');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-bridge-sweep-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const namedName = 'hongguo-bridge-Aa1Bb2';
+  const namedDir = path.join(tmpDir, namedName);
+  fs.mkdirSync(namedDir);
+  fs.writeFileSync(path.join(namedDir, 'bridge.cjs'), '');
+
+  const staleDir = path.join(tmpDir, 'hongguo-bridge-Stale1');
+  fs.mkdirSync(staleDir);
+  fs.writeFileSync(path.join(staleDir, 'bridge.exe'), '');
+  const oldDate = new Date(Date.now() - 60_000);
+  fs.utimesSync(staleDir, oldDate, oldDate);
+
+  const freshDir = path.join(tmpDir, 'hongguo-bridge-Fresh1');
+  fs.mkdirSync(freshDir);
+  fs.writeFileSync(path.join(freshDir, 'bridge.exe'), '');
+
+  const unrelatedDir = path.join(tmpDir, 'keep-me-dir');
+  fs.mkdirSync(unrelatedDir);
+
+  const fakeEnv = { HG_UPDATE_BRIDGE_DIR: namedName };
+  cleanupPreviousBridge({ env: fakeEnv, tempDir: tmpDir, delays: [10], sweepDelayMs: 10, staleMs: 5000 });
+  assert.equal('HG_UPDATE_BRIDGE_DIR' in fakeEnv, false);
+
+  await waitFor(() => !fs.existsSync(namedDir) && !fs.existsSync(staleDir), 2000);
+  assert.equal(fs.existsSync(freshDir), true);
+  assert.equal(fs.existsSync(unrelatedDir), true);
+});
+
+test('install reports bridge preparation phase error when Electron runtime files are missing', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-bridge-err-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const appDir = path.join(tmpDir, 'app');
+  const tempDir = path.join(tmpDir, 'temp');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(appDir, PORTABLE_MARKER), 'portable\n');
+  const exePath = path.join(appDir, '红果短剧.exe');
+  fs.writeFileSync(exePath, 'MZfake');
+
+  const zipBytes = buildTestZip([
+    { name: 'portable.marker', data: 'portable\n' },
+    { name: 'resources/app.asar', data: 'new-asar' },
+    { name: '红果短剧.exe', data: 'MZnew' },
+  ]);
+  const zipHash = crypto.createHash('sha256').update(zipBytes).digest('hex');
+  const checksumText = `${zipHash}  hongguo-downloader-10.6-win-x64.zip\n`;
+
+  const updater = createWinPortableUpdater({
+    currentVersion: '10.5.9',
+    isEnabled: () => true,
+    emit: () => {},
+    execPath: exePath,
+    platform: 'win32',
+    pid: 88801,
+    tempDir,
+    sessionFetch: async (url) => {
+      if (url.endsWith('SHA256SUMS.txt')) {
+        return new Response(checksumText, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response(zipBytes, {
+        status: 200,
+        headers: { 'content-length': String(zipBytes.length), 'content-type': 'application/zip' },
+      });
+    },
+  });
+
+  assert.equal((await updater.download('10.6')).success, true);
+  updater.install();
+  await waitFor(() => updater.getState().status === 'error', 5000);
+  assert.match(updater.getState().error, /准备更新中转环境/);
+  assert.match(updater.getState().error, /ENOENT/);
+  assert.deepEqual(fs.readdirSync(tempDir).filter((n) => n.startsWith('hongguo-bridge-')), []);
+});
+
+test('cancel during install disposes the prepared portable bridge directory without leaking it', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-bridge-cancel-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const appDir = path.join(tmpDir, 'app');
+  const tempDir = path.join(tmpDir, 'temp');
+  const binDir = path.join(tmpDir, 'bin');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(appDir, PORTABLE_MARKER), 'portable\n');
+  const exePath = path.join(appDir, '红果短剧.exe');
+  fs.copyFileSync(process.execPath, exePath);
+  for (const name of ['icudtl.dat', 'v8_context_snapshot.bin']) {
+    fs.writeFileSync(path.join(appDir, name), '');
+  }
+  if (process.platform !== 'win32') {
+    const fakePs = path.join(binDir, 'powershell.exe');
+    fs.writeFileSync(fakePs, '#!/bin/sh\nsleep 1\n');
+    fs.chmodSync(fakePs, 0o755);
+  }
+
+  const zipBytes = buildTestZip([
+    { name: 'portable.marker', data: 'portable\n' },
+    { name: 'resources/app.asar', data: 'new-asar' },
+    { name: '红果短剧.exe', data: 'MZnew' },
+  ]);
+  const zipHash = crypto.createHash('sha256').update(zipBytes).digest('hex');
+  const checksumText = `${zipHash}  hongguo-downloader-10.6-win-x64.zip\n`;
+
+  const updater = createWinPortableUpdater({
+    currentVersion: '10.5.9',
+    isEnabled: () => true,
+    emit: () => {},
+    env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`, SystemRoot: '' },
+    execPath: exePath,
+    platform: 'win32',
+    pid: 88802,
+    tempDir,
+    readyTimeoutMs: 5000,
+    readyPollMs: 25,
+    sessionFetch: async (url) => {
+      if (url.endsWith('SHA256SUMS.txt')) {
+        return new Response(checksumText, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response(zipBytes, {
+        status: 200,
+        headers: { 'content-length': String(zipBytes.length), 'content-type': 'application/zip' },
+      });
+    },
+  });
+
+  assert.equal((await updater.download('10.6')).success, true);
+  updater.install();
+  await waitFor(() => fs.readdirSync(tempDir).some((n) => /^hongguo-bridge-[a-zA-Z0-9]{6}$/.test(n)), 5000);
+  updater.cancel();
+  assert.equal(updater.getState().status, 'idle');
+  await waitFor(() => !fs.readdirSync(tempDir).some((n) => /^hongguo-bridge-[a-zA-Z0-9]{6}$/.test(n)), 10000);
+});

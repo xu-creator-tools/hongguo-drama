@@ -212,6 +212,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelTranscodeForPlayback: (payload) => ipcRenderer.invoke('cancel-transcode-for-playback', payload),
   compatCacheStatus: () => ipcRenderer.invoke('compat-cache-status'),
   clearCompatCache: () => ipcRenderer.invoke('clear-compat-cache'),
+  appCacheStatus: () => ipcRenderer.invoke('app-cache-status'),
+  clearAppCache: (target = 'all') => ipcRenderer.invoke('clear-app-cache', target),
   decodeCapability: () => ipcRenderer.invoke('decode-capability'),
   onTranscodeProgress: (cb) => {
     const listener = (_e, data) => cb(data);
@@ -246,6 +248,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   browseCategories: () => ipcRenderer.invoke('browse-categories'),
   browseList: (options) => ipcRenderer.invoke('browse-list', options),
+  getNewDramaRecommendations: (options) => ipcRenderer.invoke('new-dramas-recommend', options),
+  getNewDramaCalendar: (options) => ipcRenderer.invoke('new-dramas-calendar', options),
+  getNewDramaReservations: (options) => ipcRenderer.invoke('new-dramas-reservations', options),
   playSeries: (payload) => ipcRenderer.invoke('play-series', payload),
   onNavigate: (cb) => {
     const listener = (_e, data) => cb(data);

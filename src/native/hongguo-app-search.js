@@ -244,6 +244,9 @@ function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {})
   if (!title || !/^\d{1,30}$/.test(seriesId)) return null;
   const rating = cellScope ? ratingOf(album, video, detail, cellScope) : ratingOf(album, video, detail);
   const heat = cellScope ? heatOf(album, video, detail, cellScope) : heatOf(album, video, detail);
+  const playRaw = Number(video?.play_cnt ?? video?.play_count ?? album?.play_cnt ?? detail?.play_cnt ?? 0);
+  const favRaw = Number(video?.favorite_count ?? video?.collect_count ?? detail?.favorite_count ?? album?.favorite_count ?? 0);
+  const likeRaw = Number(video?.like_count ?? video?.digg_count ?? detail?.like_count ?? album?.like_count ?? 0);
   const tags = tagsFromVideo(video);
   const recordNumber = cleanTitle(detail.record_info?.record_number ?? video.record_info?.record_number ?? detail.record_number ?? '');
   const copyright = cleanTitle(video.copyright ?? detail.copyright ?? '');
@@ -253,6 +256,7 @@ function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {})
   const playCount = normalizeNonNegativeInt(video.play_cnt ?? detail.series_play_cnt ?? video.series_play_cnt ?? video.play_count);
   const tagInfo = normalizeTagInfo(video.tag_info ?? detail.video_tag_info);
   const recTags = normalizeRecTags(video.rec_tags);
+  const resolvedPlayCount = Number.isFinite(playRaw) && playRaw > 0 ? Math.round(playRaw) : playCount;
   return {
     series_id: seriesId,
     series_title: title,
@@ -267,7 +271,9 @@ function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {})
     ...(celebrities.length ? { celebrities } : {}),
     ...(duration !== null ? { duration } : {}),
     vertical,
-    ...(playCount !== null ? { play_count: playCount } : {}),
+    ...(resolvedPlayCount !== null ? { play_count: resolvedPlayCount } : {}),
+    ...(Number.isFinite(favRaw) && favRaw > 0 ? { favorite_count: Math.round(favRaw) } : {}),
+    ...(Number.isFinite(likeRaw) && likeRaw > 0 ? { like_count: Math.round(likeRaw) } : {}),
     ...(tagInfo ? { tag_info: tagInfo } : {}),
     ...(recTags.length ? { rec_tags: recTags } : {}),
     content_type: contentType,

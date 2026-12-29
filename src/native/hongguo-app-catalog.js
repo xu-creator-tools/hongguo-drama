@@ -1,6 +1,7 @@
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
 const { cleanTitle, appCover, normalizeCelebrities, normalizeTagInfo, normalizeRecTags } = require('./hongguo-app-search');
 const { normalizeCoverUrl } = require('./cover-url');
+const { parseSecondaryMetrics } = require('./hongguo-new-dramas');
 
 const SITE = 'https://hongguoduanju.com';
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
@@ -46,7 +47,9 @@ function cards(rows, contentTypes) {
     if (Array.isArray(video.sub_title_list)) {
       for (const item of video.sub_title_list) {
         const text = cleanTitle(item?.content);
-        if (text && !tags.includes(text)) tags.push(text);
+        if (!text || tags.includes(text)) continue;
+        if (/^[\d.,]+\s*[万亿](?:\s*(?:热度|推荐|在看|播放))?$/.test(text)) continue;
+        tags.push(text);
         if (tags.length >= 4) break;
       }
     }
@@ -63,14 +66,21 @@ function cards(rows, contentTypes) {
     const recTags = normalizeRecTags(video.rec_tags);
     const rawCreate = Number(video.create_time ?? detail.create_time);
     const createTime = Number.isFinite(rawCreate) && rawCreate > 0 ? Math.floor(rawCreate) : null;
+    const metrics = parseSecondaryMetrics(video);
+    const resolvedPlayCount = metrics.play_count > 0 ? metrics.play_count : playCount;
     return [{ series_id: id, series_title: title, cover: catalogCover(video.cover), episode_count: parseSearchInteger(video.episode_cnt) || 0,
       description: cleanTitle(video.video_desc || video.series_intro), tags, completion_status: 'unknown',
+      ...(metrics.rating != null ? { rating: metrics.rating } : {}),
+      ...(metrics.heat ? { heat: metrics.heat } : {}),
+      ...(metrics.favorite_count > 0 ? { favorite_count: metrics.favorite_count } : {}),
+      ...(metrics.like_count > 0 ? { like_count: metrics.like_count } : {}),
+      ...(metrics.season_badge ? { season_badge: metrics.season_badge } : {}),
       ...(recordNumber ? { record_number: recordNumber } : {}),
       ...(copyright ? { copyright } : {}),
       ...(celebrities.length ? { celebrities } : {}),
       ...(duration !== null ? { duration } : {}),
       ...(vertical !== null ? { vertical } : {}),
-      ...(playCount !== null ? { play_count: playCount } : {}),
+      ...(resolvedPlayCount !== null ? { play_count: resolvedPlayCount } : {}),
       ...(tagInfo ? { tag_info: tagInfo } : {}),
       ...(recTags.length ? { rec_tags: recTags } : {}),
       ...(createTime !== null ? { create_time: createTime } : {}),

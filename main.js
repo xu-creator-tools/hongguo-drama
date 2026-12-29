@@ -85,6 +85,7 @@ const { localMediaEnv } = require('./src/native/child-env');
 const { safeErrorText, sanitizeLogValue, sanitizeIpcValue } = require('./src/native/error-text');
 const { createIpcBoundary } = require('./src/native/ipc-boundary');
 const { createMediaStreamCache, parseByteRange } = require('./src/native/media-stream-cache');
+const { getAppCacheStatus, clearAppCache } = require('./src/native/app-cache');
 const { hasOfflineExtras, loadOfflineExtras, relinkDownloadTasks, summarizeMergeCoverage, mergeDanmakuSidecars } = require('./src/native/offline-extras');
 const { createSqliteStore } = require('./src/native/sqlite-store');
 const { diagnoseLocalPlay, fixLoopbackProxy, openFirewallSettings } = require('./src/native/diagnostics');
@@ -2221,6 +2222,19 @@ ipcMain.handle('browse-list', async (_event, options) => {
     if (matchesProxyAuth(authInfo)) callback(proxyManager.activeAuth.username, proxyManager.activeAuth.password);
     else callback();
   });
+});
+
+ipcMain.handle('new-dramas-recommend', async (_event, options) => {
+  if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', items: [], page: 1, hasMore: false };
+  return require('./src/native/hongguo-new-dramas').fetchNewDramaRecommendations(options);
+});
+ipcMain.handle('new-dramas-calendar', async (_event, options) => {
+  if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', todayKey: '', days: [], unscheduled: [] };
+  return require('./src/native/hongguo-new-dramas').fetchNewDramaCalendar(options);
+});
+ipcMain.handle('new-dramas-reservations', async (_event, options) => {
+  if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', items: [], page: 1, hasMore: false };
+  return require('./src/native/hongguo-new-dramas').fetchNewDramaReservations(options);
 });
 
 const normalizeSearchTitle = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -5880,7 +5894,7 @@ ipcMain.handle('compat-cache-status', async () => {
   return { success: true, ...st, maxBytes: COMPAT_MAX_BYTES };
 });
 
-ipcMain.handle('clear-compat-cache', async () => {
+function clearCompatCacheFiles() {
   if (compatClearing) return compatClearing;
   const jobs = [...compatPreparing.values()];
   for (const job of jobs) cancelCompatJob(job);
@@ -5903,7 +5917,27 @@ ipcMain.handle('clear-compat-cache', async () => {
   }).finally(() => { if (compatClearing === clearing) compatClearing = null; });
   compatClearing = clearing;
   return clearing;
-});
+}
+
+ipcMain.handle('clear-compat-cache', clearCompatCacheFiles);
+
+ipcMain.handle('app-cache-status', async () => getAppCacheStatus({
+  userDataDir: app.getPath('userData'),
+  compatCacheStatus,
+  onlineCacheStatus: () => ({ count: onlineCache.size, bytes: onlineCacheTotal() }),
+  mediaStreamCacheStats: () => mediaStreamCache.getStats(),
+}));
+
+ipcMain.handle('clear-app-cache', async (_event, target = 'all') => clearAppCache({
+  target,
+  userDataDir: app.getPath('userData'),
+  getSessions: () => [session.defaultSession, appUpdater?.netSession, accountController?.peekWebSession()].filter(Boolean),
+  clearCompatCache: clearCompatCacheFiles,
+  clearOnlineCache: () => { clearOnlineCache(); return { success: true }; },
+  compatCacheStatus,
+  onlineCacheStatus: () => ({ count: onlineCache.size, bytes: onlineCacheTotal() }),
+  mediaStreamCacheStats: () => mediaStreamCache.getStats(),
+}));
 
 /** 报告本机是否能解码 HEVC（供界面提前提示） */
 ipcMain.handle('decode-capability', async () => ({

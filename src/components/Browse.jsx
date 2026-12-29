@@ -20,6 +20,15 @@ import {
   pickDownloadSeriesMeta,
   safeBadgeColor,
 } from './metadataFormat.mjs';
+import {
+  formatRatingText,
+  formatRatingCountText,
+  formatHeatText,
+  formatFavoriteText,
+  formatPlayCountText,
+  formatEpisodeText,
+  mergeSeriesMetrics,
+} from './seriesMetrics.mjs';
 
 const PAGE_CACHE_TTL_MS = 60_000;
 const LIST_TIMEOUT_MS = 25_000;
@@ -516,7 +525,7 @@ function Browse({ onNavigate, active = true }) {
         progress: statusMap[ep.vid_index] ? statusMap[ep.vid_index].progress : 0,
         fileUrl: statusMap[ep.vid_index] ? statusMap[ep.vid_index].fileUrl : null,
       }));
-      setDetail(mergeSeriesMetadata(item, data, {
+      setDetail(mergeSeriesMetadata(mergeSeriesMetrics(item, data), {
         episodes,
         completedCount: episodes.filter((e) => e.status === 'completed').length,
       }));
@@ -532,6 +541,9 @@ function Browse({ onNavigate, active = true }) {
             ...(Array.isArray(pub.celebrities) && pub.celebrities.length ? { celebrities: pub.celebrities } : {}),
             ...(pub.like_count != null ? { like_count: pub.like_count } : {}),
             ...(pub.rating != null ? { rating: pub.rating } : {}),
+            ...(pub.rating_count != null ? { rating_count: pub.rating_count } : {}),
+            ...(pub.heat ? { heat: pub.heat } : {}),
+            ...(pub.rank_label ? { rank_label: pub.rank_label } : {}),
             ...(pub.copyright ? { copyright: pub.copyright } : {}),
             ...(pub.duration ? { duration: pub.duration } : {}),
             ...(pub.play_count != null ? { play_count: pub.play_count } : {}),
@@ -539,9 +551,9 @@ function Browse({ onNavigate, active = true }) {
             ...(typeof pub.vertical === 'boolean' ? { vertical: pub.vertical } : {}),
             ...(pub.description ? { description: pub.description } : {}),
           };
-          if (Object.keys(patch).length) {
-            setDetail((prev) => (prev && String(prev.series_id) === seriesId ? mergeSeriesMetadata(prev, patch) : prev));
-          }
+          setDetail((prev) => (prev && String(prev.series_id) === seriesId
+            ? mergeSeriesMetadata(mergeSeriesMetrics(prev, pub), patch)
+            : prev));
         });
       }
     } catch (e) {
@@ -841,7 +853,7 @@ function Browse({ onNavigate, active = true }) {
                     </div>
                     <div className="split-list-body">
                       <div className="split-list-title">{item.series_title}</div>
-                      <SeriesCardMeta item={item} heatText={item.heat || ''} />
+                      <SeriesCardMeta item={item} ratingText={formatRatingText(item.rating)} heatText={formatHeatText(item)} />
                       {(item.completion_status === 'completed' || item.completion_status === 'ongoing') && (
                         <div className="split-list-sub">
                           <span>{t(item.completion_status === 'completed' ? '已完结' : '更新中')}</span>
@@ -902,6 +914,10 @@ function Browse({ onNavigate, active = true }) {
             const orientLabel = formatOrientationLabel(item.vertical);
             const tagInfo = item.tag_info && item.tag_info.text ? item.tag_info : null;
             const tagBg = tagInfo ? safeBadgeColor(tagInfo.bg_color) : '';
+            const heatText = formatHeatText(item);
+            const playText = formatPlayCountText(item.play_count);
+            const ratingText = formatRatingText(item.rating);
+            const coverMetric = heatText || playText;
             return (
               <div className="browse-card-item" key={item.series_id}>
               <button
@@ -926,8 +942,11 @@ function Browse({ onNavigate, active = true }) {
                   ) : (
                     <div className="cover-placeholder"><Film size={22} /></div>
                   )}
+                  {coverMetric && (
+                    <span className="browse-cover-metric">{heatText ? `🔥 ${translateMetric(coverMetric)}` : translateMetric(coverMetric)}</span>
+                  )}
                   {(item.episode_label || item.episode_count > 0) && (
-                    <span className="browse-ep-badge">{t(item.episode_label || `${item.episode_count} 集`)}</span>
+                    <span className="browse-ep-badge">{t(item.episode_label || formatEpisodeText(item))}</span>
                   )}
                   {orientLabel && (
                     <span className="browse-orient-badge">{t(orientLabel)}</span>
@@ -944,7 +963,7 @@ function Browse({ onNavigate, active = true }) {
                   </div>
                 </div>
                 <div className="browse-card-title">{item.series_title}</div>
-                <SeriesCardMeta item={item} heatText={item.heat || ''} />
+                <SeriesCardMeta item={item} ratingText={ratingText} heatText={heatText} />
                 {item.completion_status === 'completed' && <div className="browse-completion-label">{t("已完结")}</div>}
                 {item.completion_status === 'ongoing' && <div className="browse-completion-label">{t("更新中")}</div>}
               </button>
@@ -1028,6 +1047,17 @@ function Browse({ onNavigate, active = true }) {
                     <div className="browse-drawer-meta">
                       <div className="browse-drawer-count">
                         {t(mediaSourceLabel(detail.series_id, mediaSources))}{t(" · 共 ")}{t(detail.total)}{t(" 集 · 已下载 ")}<b>{t(detail.completedCount)}</b>{t(" 集")}</div>
+                      {(formatRatingText(detail.rating) || formatHeatText(detail)) && (
+                        <div className="series-metrics-bar">
+                          {formatRatingText(detail.rating) && (
+                            <span className="series-metric-rating">
+                              <strong>★ {translateMetric(formatRatingText(detail.rating))}</strong>
+                              {formatRatingCountText(detail.rating_count) && <small>{translateMetric(formatRatingCountText(detail.rating_count))}</small>}
+                            </span>
+                          )}
+                          {formatHeatText(detail) && <span className="series-metric-item series-metric-heat">🔥 {translateMetric(formatHeatText(detail))}</span>}
+                        </div>
+                      )}
                       <SeriesMetaBlock
                         detail={detail}
                         onSearchTerm={(term) => {
@@ -1049,6 +1079,9 @@ function Browse({ onNavigate, active = true }) {
                         className="browse-drawer-quick-actions"
                         onFeedback={(text, type) => showToast(text, type)}
                       />
+                      {!mobile && detail.description && (
+                        <p className="browse-drawer-desc">{detail.description}</p>
+                      )}
                       {detail.web_accessible_episodes != null && detail.web_accessible_episodes < detail.total && (
                         <div className="browse-drawer-sub">{t("网页源提供前 ")}{t(detail.web_accessible_episodes)}{t(" 集，后续集数自动尝试 App 片源。")}</div>
                       )}

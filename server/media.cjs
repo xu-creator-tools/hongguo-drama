@@ -16,6 +16,10 @@ const { throwIfAborted } = require('../src/native/request-signal');
 const { localMediaEnv } = require('../src/native/child-env');
 const MAX_BYTES = 1024 * 1024 * 1024;
 const tools = { ffmpeg: process.env.FFMPEG_PATH || '/usr/local/bin/ffmpeg', ffprobe: process.env.FFPROBE_PATH || '/usr/local/bin/ffprobe', librempeg: process.env.LIBREMPEG_PATH || '/usr/local/bin/librempeg' };
+const mergeFfmpeg = process.env.MERGE_FFMPEG_PATH
+  || process.env.FFMPEG_PATH
+  || (fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : tools.ffmpeg);
+const VAAPI_PROBE_FAIL_COOLDOWN_MS = 10 * 60 * 1000;
 let cachedMergeEncoder = null;
 function defaultMergeCompatible() {
   return /^(?:1|true|yes|on)$/i.test(String(process.env.HONGGUO_MERGE_COMPATIBLE || '').trim());
@@ -29,6 +33,12 @@ function run(executable, args, signal, timeout = 60000) {
 async function probe(_executable, file, task, signal) {
   const result = await run(tools.ffprobe, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_data_hash', 'sha256', '-show_streams', '-show_format', '-of', 'json', file], signal, 30000);
   try { return readMergeInfo(JSON.parse(result.stdout)); } catch { throw fail('视频元数据无效'); }
+}
+async function probeForMerge(file, quality, signal) {
+  const info = await probe(tools.ffprobe, file, null, signal);
+  if (!info || ![info.duration, info.w, info.h].every(value => Number.isFinite(value) && value > 0)) throw fail('视频缺少有效时长或尺寸');
+  if (!meetsDownloadQuality({ width: info.w, height: info.h }, quality)) throw fail(`实际视频不满足 ${quality}，未自动降级`);
+  return info;
 }
 async function verify(file, quality, signal, expectedDuration = 0) {
   const info = await probe(tools.ffprobe, file, null, signal);
@@ -105,8 +115,34 @@ async function merge(task, store, signal, update) {
     if (input.type !== 'download' || input.status !== 'completed' || input.seriesId !== task.seriesId) throw fail('只能合并同剧已完成的下载');
     return { path: store.output(input), vid_index: input.episodeIndex };
   });
-  const infos = [];
-  for (let i = 0; i < ordered.length; i++) infos.push(await verify(ordered[i].path, inputs[i].quality, signal));
+  const infos = new Array(ordered.length);
+  let nextCheck = 0;
+  let precheckFailed = false;
+  let firstError = null;
+  const precheckAbort = new AbortController();
+  const forwardAbort = () => precheckAbort.abort(signal.reason);
+  if (signal?.aborted) precheckAbort.abort(signal.reason);
+  else signal?.addEventListener('abort', forwardAbort, { once: true });
+  const checkConcurrency = Math.min(4, ordered.length);
+  try {
+    await Promise.all(Array.from({ length: checkConcurrency }, async () => {
+      while (!precheckFailed && nextCheck < ordered.length) {
+        signal?.throwIfAborted();
+        const index = nextCheck++;
+        try {
+          infos[index] = await probeForMerge(ordered[index].path, inputs[index].quality, precheckAbort.signal);
+        } catch (error) {
+          if (!firstError) firstError = error;
+          precheckFailed = true;
+          precheckAbort.abort(error);
+          return;
+        }
+      }
+    }));
+    if (firstError) throw firstError;
+  } finally {
+    signal?.removeEventListener('abort', forwardAbort);
+  }
   const duration = infos.reduce((sum, info) => sum + info.duration, 0);
   const output = store.output(task);
   if (fs.existsSync(output)) { await verify(output, 'auto', signal, duration); return; }
@@ -126,16 +162,31 @@ async function merge(task, store, signal, update) {
   });
   const pickEncoder = async (executable) => {
     if (/^(?:0|false|no|off)$/i.test(String(process.env.HONGGUO_MERGE_HWACCEL || '').trim())) return 'libx264';
-    if (cachedMergeEncoder?.executable === executable) return cachedMergeEncoder.encoder;
+    if (cachedMergeEncoder?.executable === executable
+      && (!cachedMergeEncoder.expiresAt || Date.now() < cachedMergeEncoder.expiresAt)) {
+      return cachedMergeEncoder.encoder;
+    }
+    const vaapiDevice = process.env.HONGGUO_VAAPI_DEVICE || '/dev/dri/renderD128';
+    let hasVaapiDevice = false;
+    try { fs.accessSync(vaapiDevice, fs.constants.R_OK | fs.constants.W_OK); hasVaapiDevice = true; } catch {}
+    const preferredEncoders = hasVaapiDevice ? ['h264_vaapi', 'h264_nvenc', 'h264_qsv'] : undefined;
     try {
-      const picked = await pickHardwareEncoder({ executable, input: ordered[0].path, signal });
+      const picked = await pickHardwareEncoder({ executable, input: ordered[0].path, preferredEncoders, timeoutMs: 15000, signal });
       const encoder = picked?.encoder || 'libx264';
-      cachedMergeEncoder = { executable, encoder };
+      cachedMergeEncoder = {
+        executable,
+        encoder,
+        expiresAt: encoder === 'libx264' && hasVaapiDevice ? Date.now() + VAAPI_PROBE_FAIL_COOLDOWN_MS : 0,
+      };
       return encoder;
     } catch (error) {
       if (signal?.aborted || error?.code === 'ERR_CANCELED') throw error;
       if (error?.code !== 'HARDWARE_PROBE_INPUT_FAILED') {
-        cachedMergeEncoder = { executable, encoder: 'libx264' };
+        cachedMergeEncoder = {
+          executable,
+          encoder: 'libx264',
+          expiresAt: hasVaapiDevice ? Date.now() + VAAPI_PROBE_FAIL_COOLDOWN_MS : 0,
+        };
       }
       return 'libx264';
     }
@@ -143,8 +194,8 @@ async function merge(task, store, signal, update) {
   try {
     signal.throwIfAborted();
     await runMerge({
-      task: job, ordered, outDir: store.directory(task), ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe, precheckedInfos: infos,
-      probe, pickEncoder, onEncoderFallback: () => { cachedMergeEncoder = { executable: tools.ffmpeg, encoder: 'libx264' }; },
+      task: job, ordered, outDir: store.directory(task), ffmpegPath: mergeFfmpeg, ffprobePath: tools.ffprobe, precheckedInfos: infos,
+      probe, pickEncoder, onEncoderFallback: () => { cachedMergeEncoder = { executable: mergeFfmpeg, encoder: 'libx264', expiresAt: 0 }; },
       compatible, update: () => update(Math.min(98, job.progress || 0), mergeDetails()),
     });
     await verify(job.output, 'auto', signal, duration);

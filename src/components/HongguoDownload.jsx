@@ -1,5 +1,5 @@
 import { DOWNLOAD_QUALITY_OPTIONS, normalizeSavedDownloadQuality, downloadQualityLabel } from './qualityModel.mjs';
-import { t, useLanguage } from '../i18n';
+import { t, translateMetric, useLanguage } from '../i18n';
 import React, { useState, useRef, useEffect } from 'react';
 import './HongguoDownload.css';
 import { Film, Download, CheckSquare, Square, RefreshCw, Folder, Link2, Search, Play, Pause, Check, X } from './icons';
@@ -12,6 +12,12 @@ import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
 import { formatMetricCount, mergeSeriesMetadata, pickDownloadSeriesMeta } from './metadataFormat.mjs';
+import {
+  formatRatingText,
+  formatRatingCountText,
+  formatHeatText,
+  mergeSeriesMetrics,
+} from './seriesMetrics.mjs';
 
 
 function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
@@ -78,7 +84,9 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
     const needsMeta = !(seriesData.published_at || seriesData.create_time)
       || seriesData.favorite_count == null
       || !seriesData.record_number
-      || !(Array.isArray(seriesData.celebrities) && seriesData.celebrities.length > 0);
+      || !(Array.isArray(seriesData.celebrities) && seriesData.celebrities.length > 0)
+      || !formatRatingText(seriesData.rating)
+      || !formatHeatText(seriesData);
     if (!needsDescription && !needsMeta) return;
     let cancelled = false;
     if (needsDescription) setPublicIntro({ seriesId, loading: true });
@@ -87,7 +95,13 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
       const validForSeries = data?.success && (!data.series_id || String(data.series_id) === seriesId);
       if (needsDescription) {
         const intro = validForSeries && typeof data.description === 'string' ? data.description.trim() : '';
-        setPublicIntro({ seriesId, description: intro, loading: false, failed: !data?.success });
+        setPublicIntro({
+          seriesId,
+          description: intro,
+          meta: validForSeries ? data : null,
+          loading: false,
+          failed: !data?.success,
+        });
       }
       if (validForSeries) {
         const patch = {
@@ -97,6 +111,9 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
           ...(Array.isArray(data.celebrities) && data.celebrities.length ? { celebrities: data.celebrities } : {}),
           ...(data.like_count != null ? { like_count: data.like_count } : {}),
           ...(data.rating != null ? { rating: data.rating } : {}),
+          ...(data.rating_count != null ? { rating_count: data.rating_count } : {}),
+          ...(data.heat ? { heat: data.heat } : {}),
+          ...(data.rank_label ? { rank_label: data.rank_label } : {}),
           ...(data.copyright ? { copyright: data.copyright } : {}),
           ...(data.duration ? { duration: data.duration } : {}),
           ...(data.play_count != null ? { play_count: data.play_count } : {}),
@@ -104,9 +121,9 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
           ...(typeof data.vertical === 'boolean' ? { vertical: data.vertical } : {}),
           ...(data.description ? { description: data.description } : {}),
         };
-        if (Object.keys(patch).length) {
-          setSeriesData(prev => (prev && String(prev.series_id) === seriesId ? mergeSeriesMetadata(prev, patch) : prev));
-        }
+        setSeriesData(prev => (prev && String(prev.series_id) === seriesId
+          ? mergeSeriesMetadata(mergeSeriesMetrics(prev, data), patch)
+          : prev));
       }
     }).catch(() => {
       if (!cancelled && needsDescription) setPublicIntro({ seriesId, loading: false, failed: true });
@@ -727,7 +744,14 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
       )}
 
       {/* 剧集列表与选择控制（非双栏模式或粘贴链接模式） */}
-      {(!splitMode || tab === 'input') && seriesData && (
+      {(!splitMode || tab === 'input') && seriesData && (() => {
+        const displaySeries = publicIntro?.seriesId === seriesData.series_id && publicIntro?.meta
+          ? mergeSeriesMetadata(mergeSeriesMetrics(seriesData, publicIntro.meta))
+          : seriesData;
+        const ratingText = formatRatingText(displaySeries.rating);
+        const ratingCountText = formatRatingCountText(displaySeries.rating_count);
+        const heatText = formatHeatText(displaySeries);
+        return (
         <div className="hongguo-card episode-section">
           {/* 短剧元信息 */}
           <div className="series-header">
@@ -755,8 +779,19 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
                     </>
                   )}
                 </div>
+                {(ratingText || heatText) && (
+                  <div className="series-metrics-bar">
+                    {ratingText && (
+                      <span className="series-metric-rating">
+                        <strong>★ {translateMetric(ratingText)}</strong>
+                        {ratingCountText && <small>{translateMetric(ratingCountText)}</small>}
+                      </span>
+                    )}
+                    {heatText && <span className="series-metric-item series-metric-heat">🔥 {translateMetric(heatText)}</span>}
+                  </div>
+                )}
                 <SeriesMetaBlock
-                  detail={seriesData}
+                  detail={displaySeries}
                   onSearchTerm={handleSearchTerm}
                   onFeedback={(text, type) => {
                     if (type === 'error') { setErrorMsg(text); setSuccessMsg(''); }
@@ -1031,7 +1066,8 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
             </>
           )}
         </div>
-      )}
+        );
+      })()}
         </div>
       )}
     </div>

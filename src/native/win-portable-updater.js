@@ -682,9 +682,11 @@ function classifyInstallPrepError(err, phase) {
     ? '解压更新包'
     : phase === 'backup'
       ? '准备备份目录'
-      : phase === 'script'
-        ? '写入替换脚本'
-        : '准备安装';
+      : phase === 'bridge'
+        ? '准备更新中转环境'
+        : phase === 'script'
+          ? '写入替换脚本'
+          : '准备安装';
   const detail = code ? `（${phaseLabel}，错误码：${code}）` : `（${phaseLabel}）`;
   if (code === 'ENOSPC') {
     return `便携版所在磁盘空间不足${detail}，请清理空间后重试，或查看程序目录 ${UPDATE_LOG_FILENAME}。`;
@@ -1424,6 +1426,102 @@ function cleanupStaleUpdateFiles(writeDir, { keepPaths = [] } = {}) {
   } catch {}
 }
 
+// A detached console helper can lose its stdin on Windows (notably tasklist | find).
+// Detach only Electron in Node mode. It must outlive the non-detached script.
+function runPortableBridge() {
+  const { spawn } = require('node:child_process');
+  const fs = require('node:fs');
+  const [command, ...args] = process.argv.slice(2);
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const log = message => {
+    try { fs.appendFileSync(env.HG_LOG_FILE, '[bridge] ' + message + '\r\n'); } catch {}
+  };
+  const helper = spawn(command, args, { env, windowsHide: true, detached: false, stdio: 'ignore' });
+  helper.once('error', err => { log('spawn failed ' + err.code); process.exitCode = 1; });
+  helper.once('spawn', () => log('started pid=' + helper.pid));
+  helper.once('exit', (code, signal) => {
+    log('exit=' + (code ?? signal));
+    process.exitCode = code ?? 1;
+  });
+}
+
+const bridgeFiles = ['bridge.exe', 'icudtl.dat', 'v8_context_snapshot.bin', 'bridge.cjs'];
+
+async function removePortableBridge(dir) {
+  // Never recursively delete a path supplied by another process.
+  const stat = await fs.promises.lstat(dir).catch(() => null);
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) return;
+  for (const name of bridgeFiles) {
+    await fs.promises.unlink(path.join(dir, name)).catch(() => {});
+  }
+  await fs.promises.rmdir(dir).catch(() => {});
+}
+
+async function sweepStaleBridges(tempDir, staleMs, excludeName = '') {
+  const entries = await fs.promises.readdir(tempDir).catch(() => []);
+  const now = Date.now();
+  for (const name of entries) {
+    if (name === excludeName || !/^hongguo-bridge-[a-zA-Z0-9]{6}$/.test(name)) continue;
+    const fullPath = path.join(tempDir, name);
+    const stat = await fs.promises.lstat(fullPath).catch(() => null);
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) continue;
+    if (now - stat.mtimeMs >= staleMs) {
+      await removePortableBridge(fullPath);
+    }
+  }
+}
+
+function cleanupPreviousBridge({
+  env = process.env,
+  tempDir = os.tmpdir(),
+  delays = [2000, 15000],
+  sweepDelayMs = 15000,
+  staleMs = 10 * 60 * 1000,
+} = {}) {
+  const name = env?.HG_UPDATE_BRIDGE_DIR;
+  if (env && 'HG_UPDATE_BRIDGE_DIR' in env) {
+    delete env.HG_UPDATE_BRIDGE_DIR;
+  }
+  if (/^hongguo-bridge-[a-zA-Z0-9]{6}$/.test(name || '')) {
+    const dir = path.join(tempDir, name);
+    for (const delay of delays) {
+      setTimeout(() => { void removePortableBridge(dir); }, delay).unref();
+    }
+  }
+  setTimeout(() => { void sweepStaleBridges(tempDir, staleMs, name || ''); }, sweepDelayMs).unref();
+}
+
+async function preparePortableBridge(execPath, tempDir) {
+  const dir = await fs.promises.mkdtemp(path.join(tempDir, 'hongguo-bridge-'));
+  try {
+    for (const name of bridgeFiles.slice(0, 3)) {
+      const source = name === 'bridge.exe' ? execPath : path.join(path.dirname(execPath), name);
+      await fs.promises.copyFile(source, path.join(dir, name));
+    }
+    await fs.promises.writeFile(path.join(dir, 'bridge.cjs'), '(' + runPortableBridge.toString() + ')();');
+    const launch = (command, args, opts) => {
+      const env = { ...opts.env, ELECTRON_RUN_AS_NODE: '1', HG_UPDATE_BRIDGE_DIR: path.basename(dir) };
+      delete env.NODE_OPTIONS;
+      delete env.NODE_PATH;
+      return spawn(path.join(dir, 'bridge.exe'), [path.join(dir, 'bridge.cjs'), command, ...args],
+        { ...opts, env, detached: true, windowsHide: true, stdio: 'ignore' });
+    };
+    return {
+      launch,
+      dispose: async () => {
+        await removePortableBridge(dir);
+        if (fs.existsSync(dir)) {
+          setTimeout(() => { void removePortableBridge(dir); }, 2000).unref();
+        }
+      },
+    };
+  } catch (error) {
+    await removePortableBridge(dir);
+    throw error;
+  }
+}
+
 function createWinPortableUpdater({
   axios,
   sessionFetch = null,
@@ -1437,10 +1535,10 @@ function createWinPortableUpdater({
   ppid = process.ppid,
   platform = process.platform,
   quitApp = () => {},
-  spawnProcess = spawn,
+  spawnProcess,
   relaunch = true,
   tempDir = os.tmpdir(),
-  readyTimeoutMs = 3500,
+  readyTimeoutMs = 10000,
   readyPollMs = 40,
   getConcurrency = () => DEFAULT_UPDATE_CONCURRENCY,
   parallelDownloadOptions = {},
@@ -1775,11 +1873,11 @@ function createWinPortableUpdater({
     return operation;
   }
 
-  function spawnHelperWithHandshake(command, args, spawnOpts, readyFilePath) {
+  function spawnHelperWithHandshake(launch, command, args, spawnOpts, readyFilePath) {
     return new Promise((resolve) => {
       let child;
       try {
-        child = spawnProcess(command, args, spawnOpts);
+        child = launch(command, args, spawnOpts);
       } catch (err) {
         resolve({ ok: false, reason: err?.message || 'spawn_threw' });
         return;
@@ -1827,10 +1925,20 @@ function createWinPortableUpdater({
       timeoutTimer = setTimeout(() => {
         checkReady();
         if (!settled) {
+          if (platform === 'win32' && !spawnProcess && Number.isInteger(child?.pid) && child.pid > 0) {
+            try {
+              const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+                windowsHide: true,
+                stdio: 'ignore',
+              });
+              killer.once('error', () => {});
+              killer.unref?.();
+            } catch {}
+          }
           try { child.kill?.(); } catch {}
           finish({ ok: false, reason: 'handshake_timeout' });
         }
-      }, Math.max(50, Number(readyTimeoutMs) || 3500));
+      }, Math.max(50, Number(readyTimeoutMs) || 10000));
       timeoutTimer.unref?.();
       checkReady();
     });
@@ -1873,6 +1981,7 @@ function createWinPortableUpdater({
       let psScriptPath = '';
       let cmdScriptPath = '';
       let phase = 'prepare';
+      let bridge;
       let helperCwd = tempDir;
       const writeHelperScript = (ext, content, encoding) => {
         const primaryPath = path.join(tempDir, `${scriptPrefix}-${pid}-${stamp}.${ext}`);
@@ -1920,6 +2029,9 @@ function createWinPortableUpdater({
           retryFsSync(() => fs.mkdirSync(backupFsDir, { recursive: true }));
         }
 
+        phase = 'bridge';
+        if (!spawnProcess) bridge = await preparePortableBridge(execPath, tempDir);
+        const launch = spawnProcess || bridge.launch;
         phase = 'script';
         const psScript = isDirMode ? buildWindowsDirReplaceScript() : buildWindowsReplaceScript();
         const cmdScript = isDirMode ? buildWindowsDirReplaceCmdScript() : buildWindowsReplaceCmdScript();
@@ -1963,6 +2075,7 @@ function createWinPortableUpdater({
 
         appendUpdateLog(logFsPath, '[node] spawning PowerShell replace helper');
         const psResult = await spawnHelperWithHandshake(
+          launch,
           resolveWindowsPowerShell(env),
           [
             '-NoProfile',
@@ -1975,6 +2088,7 @@ function createWinPortableUpdater({
           readyFilePath,
         );
         if (installGeneration !== generation || !isEnabled() || state.status !== 'installing') {
+          await bridge?.dispose();
           if (isDirMode) {
             cleanupFile(extractFsDir);
             cleanupFile(backupFsDir);
@@ -1993,12 +2107,14 @@ function createWinPortableUpdater({
         cleanupFile(readyFilePath);
         cmdScriptPath = writeHelperScript('cmd', cmdScript, 'ascii');
         const cmdResult = await spawnHelperWithHandshake(
+          launch,
           resolveWindowsCmd(env),
           ['/d', '/c', cmdScriptPath],
           { ...spawnOpts, cwd: helperCwd },
           readyFilePath,
         );
         if (installGeneration !== generation || !isEnabled() || state.status !== 'installing') {
+          await bridge?.dispose();
           if (isDirMode) {
             cleanupFile(extractFsDir);
             cleanupFile(backupFsDir);
@@ -2012,6 +2128,7 @@ function createWinPortableUpdater({
           return;
         }
 
+        await bridge?.dispose();
         appendUpdateLog(logFsPath, `[node] cmd.exe fallback also failed (${cmdResult.reason})`);
         cleanupFile(cmdScriptPath);
         cleanupFile(readyFilePath);
@@ -2024,6 +2141,7 @@ function createWinPortableUpdater({
           error: '无法启动便携版替换脚本（可能被系统或安全软件拦截），当前版本仍可使用，请临时放行后重试或前往官网手动覆盖。',
         });
       } catch (err) {
+        await bridge?.dispose();
         appendUpdateLog(logFsPath, `[node] install preparation failed phase=${phase} code=${err?.code || 'none'}: ${err?.message || err}`);
         cleanupFile(psScriptPath);
         cleanupFile(cmdScriptPath);
@@ -2051,6 +2169,8 @@ function createWinPortableUpdater({
 }
 
 module.exports = {
+  cleanupPreviousBridge,
+  preparePortableBridge,
   resolvePortableExePath,
   resolvePortableDirTarget,
   resolvePortableUpdateTarget,

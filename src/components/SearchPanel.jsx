@@ -14,6 +14,7 @@ import {
   safeBadgeColor,
 } from './metadataFormat.mjs';
 import SeriesCardMeta from './SeriesCardMeta';
+import { formatEpisodeText } from './seriesMetrics.mjs';
 
 const SEARCH_SAFETY_TIMEOUT_MS = 25000;
 
@@ -107,8 +108,12 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
           if (version !== metricsVersion.current || !data?.success) continue;
           const patch = {};
           if (formatSearchRating(data.rating)) patch.rating = data.rating;
+          if (Number.isFinite(Number(data.rating_count)) && Number(data.rating_count) > 0) patch.rating_count = Number(data.rating_count);
+          if (typeof data.heat === 'string' && data.heat.trim()) patch.heat = data.heat.trim();
           if (Number.isFinite(Number(data.like_count)) && Number(data.like_count) > 0) patch.like_count = Number(data.like_count);
           if (Number.isFinite(Number(data.favorite_count)) && Number(data.favorite_count) > 0) patch.favorite_count = Number(data.favorite_count);
+          if (Number.isFinite(Number(data.play_count)) && Number(data.play_count) > 0) patch.play_count = Number(data.play_count);
+          if (Number.isFinite(Number(data.episode_count)) && Number(data.episode_count) > 0) patch.episode_count = Number(data.episode_count);
           if (Object.keys(patch).length) {
             setMetricsById(prev => ({ ...prev, [id]: patch }));
           }
@@ -673,6 +678,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
               const orientLabel = formatOrientationLabel(enriched.vertical);
               const tagInfo = enriched.tag_info && enriched.tag_info.text ? enriched.tag_info : null;
               const tagBg = tagInfo ? safeBadgeColor(tagInfo.bg_color) : '';
+              const epText = formatEpisodeText(enriched);
               return (
               <div className="search-card-item" key={`${item.source}:${item.series_id}`}>
               <button
@@ -698,7 +704,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                       <Film size={22} />
                     </div>
                   )}
-                  {orientLabel && <span className="search-orient-badge">{t(orientLabel)}</span>}
+                  {orientLabel ? <span className="search-orient-badge">{t(orientLabel)}</span> : epText ? <span className="search-ep-badge">{t(epText)}</span> : null}
                 </div>
                 <div className="search-card-body">
                   <div className="search-card-title">{item.series_title}</div>
