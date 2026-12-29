@@ -9,6 +9,7 @@ import { transformSync } from 'esbuild';
 import { rankSearchResults, formatSearchRating, formatSearchHeat } from '../searchRanking.mjs';
 import { applyTasteFilter } from '../tasteFilter.mjs';
 import * as metadataFormat from '../metadataFormat.mjs';
+import { chooseBalancedBrowseColumns, computeNaturalBrowseColumns, posterScaleForSize } from '../browseGridColumns.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const qualityOptions = JSON.parse(fs.readFileSync(new URL('../../native/quality-options.json', import.meta.url), 'utf8'));
@@ -73,6 +74,7 @@ function mount(file, props, api) {
     '../searchHistory': { readSearchHistory: () => [], saveSearchTerm: () => [], rememberCatalogTitles() {}, getSearchSuggestions: () => [] },
     './qualityModel.mjs': qualityModel,
     './tasteFilter.mjs': { applyTasteFilter },
+    './browseGridColumns.mjs': { chooseBalancedBrowseColumns, computeNaturalBrowseColumns, posterScaleForSize },
   };
   const module = { exports: {} };
   const code = transformSync(fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;

@@ -1185,3 +1185,158 @@ test('Windows PowerShell 5.1 & CMD dir replace scripts run end-to-end in special
   runScenario('ps', false);
   runScenario('cmd', false);
 });
+
+test('install reports specific prep phase/code error and falls back to target dir when tempDir rejects script write', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-portable-prep-'));
+  try {
+    const appDir = path.join(tmpDir, 'app');
+    const blockedTemp = path.join(tmpDir, 'blocked-temp');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(blockedTemp, { recursive: true });
+    const exePath = path.join(appDir, '红果短剧.exe');
+    fs.writeFileSync(exePath, Buffer.from('MZold'));
+    fs.writeFileSync(path.join(appDir, PORTABLE_MARKER), 'portable');
+
+    const zipBytes = buildTestZip([
+      { name: 'portable.marker', data: 'portable\n' },
+      { name: 'resources/app.asar', data: 'new-asar' },
+      { name: '红果短剧.exe', data: 'MZnew' },
+    ]);
+    const zipHash = crypto.createHash('sha256').update(zipBytes).digest('hex');
+    const checksumText = `${zipHash}  hongguo-downloader-10.5.5-win-x64.zip\n`;
+
+    const makeUpdater = (spawns, onQuit) => createWinPortableUpdater({
+      currentVersion: '10.5.4',
+      isEnabled: () => true,
+      emit: () => {},
+      execPath: exePath,
+      platform: 'win32',
+      pid: 77701,
+      tempDir: blockedTemp,
+      readyTimeoutMs: 500,
+      readyPollMs: 10,
+      quitApp: onQuit,
+      sessionFetch: async (url) => {
+        if (url.endsWith('SHA256SUMS.txt')) {
+          return new Response(checksumText, { status: 200, headers: { 'content-type': 'text/plain' } });
+        }
+        return new Response(zipBytes, {
+          status: 200,
+          headers: { 'content-length': String(zipBytes.length), 'content-type': 'application/zip' },
+        });
+      },
+      spawnProcess: (cmd, args, opts) => {
+        spawns.push({ cmd, args, opts });
+        const emitter = new EventEmitter();
+        emitter.unref = () => {};
+        emitter.kill = () => {};
+        if (opts.env?.HG_READY_FILE) {
+          setImmediate(() => {
+            fs.writeFileSync(opts.env.HG_READY_FILE, 'ready');
+          });
+        }
+        return emitter;
+      },
+    });
+
+    // 1) Simulate backup mkdir failure (ENOSPC) -> error must describe phase & code, not generic spawn error
+    const origMkdirSync = fs.mkdirSync;
+    const origWriteFileSync = fs.writeFileSync;
+    const spawns1 = [];
+    const u1 = makeUpdater(spawns1, () => {});
+    assert.equal((await u1.download('10.5.5')).success, true);
+    fs.mkdirSync = (targetPath, opts) => {
+      if (String(targetPath).includes('.hongguo-update-backup-')) {
+        const err = new Error('No space left on device');
+        err.code = 'ENOSPC';
+        throw err;
+      }
+      return origMkdirSync(targetPath, opts);
+    };
+    try {
+      u1.install();
+      await waitFor(() => u1.getState().status === 'error');
+      assert.match(u1.getState().error, /准备备份目录/);
+      assert.match(u1.getState().error, /ENOSPC/);
+      assert.match(u1.getState().error, /\.hongguo-update-last\.log/);
+    } finally {
+      fs.mkdirSync = origMkdirSync;
+    }
+
+    // 2) Simulate tempDir script write EACCES -> falls back to appDir/.hongguo-update-helper-*.ps1 and succeeds
+    const spawns2 = [];
+    let quit2 = false;
+    const u2 = makeUpdater(spawns2, () => { quit2 = true; });
+    assert.equal((await u2.download('10.5.5')).success, true);
+    fs.writeFileSync = (filePath, data, opts) => {
+      if (String(filePath).startsWith(blockedTemp) && String(filePath).endsWith('.ps1')) {
+        const err = new Error('Permission denied');
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origWriteFileSync(filePath, data, opts);
+    };
+    try {
+      u2.install();
+      await waitFor(() => quit2);
+      assert.equal(spawns2.length, 1);
+      const scriptArg = spawns2[0].args[spawns2[0].args.length - 1];
+      assert.equal(path.dirname(scriptArg), appDir);
+      assert.match(path.basename(scriptArg), /^\.hongguo-update-helper-77701-\d+\.ps1$/);
+    } finally {
+      fs.writeFileSync = origWriteFileSync;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('win-portable-updater prefers original-fs when running inside Electron', async () => {
+  const Module = require('node:module');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-original-fs-'));
+  const zipPath = path.join(tmpDir, 'dir-portable.zip');
+  const extractDir = path.join(tmpDir, 'extract');
+  const peExe = Buffer.alloc(64);
+  peExe[0] = 0x4d;
+  peExe[1] = 0x5a;
+  const asarBuf = Buffer.from('fake-asar-payload-not-real-archive');
+  fs.writeFileSync(zipPath, buildTestZip([
+    { name: '红果短剧.exe', data: peExe },
+    { name: PORTABLE_MARKER, data: 'portable' },
+    { name: 'resources/app.asar', data: asarBuf },
+  ], { withCrc: true }));
+
+  const origLoad = Module._load;
+  const origFsCalls = [];
+  const rawFsProxy = new Proxy(fs, {
+    get(target, prop) {
+      const value = target[prop];
+      if (typeof value !== 'function') return value;
+      return (...args) => {
+        if (args.some(arg => typeof arg === 'string' && arg.endsWith('app.asar'))) {
+          origFsCalls.push(String(prop));
+        }
+        return value.apply(target, args);
+      };
+    },
+  });
+  const updaterPath = require.resolve('./win-portable-updater');
+  const savedCache = require.cache[updaterPath];
+  delete require.cache[updaterPath];
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'original-fs') return rawFsProxy;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const isolatedUpdater = require('./win-portable-updater');
+    await isolatedUpdater.extractPortableDirZip(zipPath, extractDir, { targetExeName: '红果短剧.exe' });
+    assert.ok(origFsCalls.includes('createWriteStream'), 'app.asar must be written via original-fs');
+    assert.ok(origFsCalls.includes('existsSync'), 'app.asar existence check must use original-fs');
+    assert.deepEqual(fs.readFileSync(path.join(extractDir, 'resources', 'app.asar')), asarBuf);
+  } finally {
+    Module._load = origLoad;
+    if (savedCache) require.cache[updaterPath] = savedCache;
+    else delete require.cache[updaterPath];
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

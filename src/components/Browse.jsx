@@ -8,6 +8,7 @@ import { Film, RefreshCw, ExternalLink, Download, Play, Check, X, Search } from 
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
 import { rememberCatalogTitles } from '../searchHistory';
 import { applyTasteFilter } from './tasteFilter.mjs';
+import { chooseBalancedBrowseColumns, computeNaturalBrowseColumns, posterScaleForSize } from './browseGridColumns.mjs';
 import SeriesQuickActions from './SeriesQuickActions';
 import SeriesMetaBlock from './SeriesMetaBlock';
 import SeriesCardMeta from './SeriesCardMeta';
@@ -120,6 +121,8 @@ function Browse({ onNavigate, active = true }) {
   const viewRef = useRef({ source: '', category: '', channel: '', genre: '', page: 0 });
   const resultsRef = useRef(results);
   const listTimer = useRef(null);
+  const gridRef = useRef(null);
+  const [naturalCols, setNaturalCols] = useState(0);
   const toastTimer = useRef(null);
   resultsRef.current = results;
 
@@ -661,6 +664,33 @@ function Browse({ onNavigate, active = true }) {
     return out.sort((a, b) => a - b);
   }, [totalPages, displayedPage]);
 
+  useEffect(() => {
+    if (mobile || !active || typeof window === 'undefined') return undefined;
+    const node = gridRef.current;
+    if (!node) return undefined;
+    const measure = () => {
+      const width = node.clientWidth || node.getBoundingClientRect?.().width || 0;
+      const gap = width && window.innerWidth <= 960 ? 16 : 20;
+      const scale = posterScaleForSize(document.documentElement?.getAttribute?.('data-poster-size'));
+      setNaturalCols(computeNaturalBrowseColumns(width, window.innerWidth, scale, gap));
+    };
+    measure();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    ro?.observe(node);
+    const mo = typeof MutationObserver === 'function' && document.documentElement
+      ? new MutationObserver(measure)
+      : null;
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['data-poster-size'] });
+    window.addEventListener?.('resize', measure);
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener?.('resize', measure);
+    };
+  }, [active, mobile, loading, visibleResults.length]);
+
+  const balancedCols = mobile ? null : chooseBalancedBrowseColumns(naturalCols, visibleResults.length);
+
   return (
     <div className={`browse-container ${splitMode ? 'is-split-workbench' : ''}`}>
       <div className={splitMode ? 'browse-top-compact' : undefined}>
@@ -862,7 +892,11 @@ function Browse({ onNavigate, active = true }) {
           />
         </div>
       ) : (
-        <div className="browse-grid">
+        <div
+          className="browse-grid"
+          ref={gridRef}
+          style={balancedCols ? { gridTemplateColumns: `repeat(${balancedCols}, minmax(0, 1fr))` } : undefined}
+        >
           {visibleResults.map((item) => {
             const dl = downloadedMap[String(item.series_id)];
             const orientLabel = formatOrientationLabel(item.vertical);

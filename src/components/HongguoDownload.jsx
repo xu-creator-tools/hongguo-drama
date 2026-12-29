@@ -746,7 +746,7 @@ function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
                   {(seriesData.upcoming || seriesData.total === 0) ? (
                     <>
                       <span className="badge-preview">{t(seriesData.preview_badge || '预告')}</span>
-                      {seriesData.schedule_text && <span className="badge badge-secondary">{seriesData.schedule_text}</span>}
+                      {seriesData.schedule_text && <span className="badge badge-secondary">{t(seriesData.schedule_text)}</span>}
                     </>
                   ) : (
                     <>
