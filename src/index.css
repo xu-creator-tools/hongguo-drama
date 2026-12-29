@@ -96,6 +96,15 @@ input::placeholder { color: var(--text-tertiary); }
 .main-content { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 34px 36px 48px; }
 .main-content[hidden], [hidden] { display: none !important; }
 .main-content[data-page="immersive"] { padding: 0; overflow: hidden; }
+@media (min-width: 960px) {
+  .main-content[data-page="browse"]:has(.is-split-workbench),
+  .main-content[data-page="download"]:has(.is-split-workbench) {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 24px 16px;
+  }
+}
 .app-storage-error { display: flex; align-items: center; gap: 16px; justify-content: space-between; padding: 12px 24px; background: var(--danger-bg); color: var(--danger); }
 .app-storage-error span { min-width: 0; overflow-wrap: anywhere; }
 .app-storage-error-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -209,3 +218,47 @@ h2, .browse-title h2, .hero-text h2, .settings-header h2, .dm-title h2, .player-
 .toolbar-actions .lights-toggle.lights-toggle-on { position: relative; z-index: 46; background: rgba(34, 34, 34, 0.92); color: #ffd97d; border-color: rgba(255, 217, 125, 0.55); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45); }
 .toolbar-actions .lights-toggle.lights-toggle-on.lights-toggle-settled { background: transparent; color: rgba(255, 255, 255, 0.14); border-color: transparent; box-shadow: none; }
 .toolbar-actions .lights-toggle.lights-toggle-on:hover, .toolbar-actions .lights-toggle.lights-toggle-on:focus-visible { background: rgba(50, 50, 50, 0.96); color: #fff3c4; border-color: rgba(255, 217, 125, 0.75); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45); }
+
+/* ===== 统一短剧详情与卡片分层元数据样式 ===== */
+.series-meta-block { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; font-size: 13px; line-height: 1.55; }
+.series-meta-credits-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.series-meta-credit-group { display: inline; }
+.series-meta-label { color: var(--text-tertiary); font-weight: 500; font-size: 12px; }
+.series-meta-copyright { border: 0; padding: 0; background: transparent; color: #d9483b; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
+.series-meta-copyright:hover { text-decoration: underline; }
+[data-theme="dark"] .series-meta-copyright { color: #ff7875; }
+.series-meta-cast-sep { color: var(--text-tertiary); }
+.series-meta-actor-btn { border: 0; padding: 0; background: transparent; color: #2563eb; font-size: 13px; font-weight: 500; cursor: pointer; }
+.series-meta-actor-btn:hover { text-decoration: underline; }
+[data-theme="dark"] .series-meta-actor-btn { color: #60a5fa; }
+.series-meta-actor-role { color: var(--text-secondary); font-size: 12px; }
+.series-meta-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.series-meta-summary-item { white-space: nowrap; }
+.series-meta-summary-item.is-published { color: #7c3aed; font-weight: 600; }
+[data-theme="dark"] .series-meta-summary-item.is-published { color: #c084fc; }
+.series-meta-divider { color: var(--border-strong); user-select: none; margin: 0 1px; }
+.series-meta-badges-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.series-meta-orient { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.series-meta-orient.is-landscape { color: #2563eb; background: rgba(37, 99, 235, 0.11); border: 1px solid rgba(37, 99, 235, 0.28); }
+.series-meta-orient.is-portrait { color: #d97706; background: rgba(217, 119, 6, 0.12); border: 1px solid rgba(217, 119, 6, 0.28); }
+[data-theme="dark"] .series-meta-orient.is-landscape { color: #93c5fd; background: rgba(59, 130, 246, 0.2); border-color: rgba(147, 197, 253, 0.34); }
+[data-theme="dark"] .series-meta-orient.is-portrait { color: #fbbf24; background: rgba(245, 158, 11, 0.2); border-color: rgba(251, 191, 36, 0.34); }
+.series-meta-tag-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600; line-height: 1.5; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-border); white-space: nowrap; }
+
+/* 列表卡片统一元数据块 */
+.series-card-meta { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; min-width: 0; font-size: 11.5px; line-height: 1.45; }
+.series-card-copyright { color: #d9483b; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-theme="dark"] .series-card-copyright { color: #ff7875; }
+.series-card-published { color: #7c3aed; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-theme="dark"] .series-card-published { color: #c084fc; }
+.series-card-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.series-card-stat-item { white-space: nowrap; }
+.series-card-footer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; color: var(--text-secondary); }
+.series-card-orient { font-weight: 600; white-space: nowrap; }
+.series-card-orient.is-landscape { color: #2563eb; }
+.series-card-orient.is-portrait { color: #d97706; }
+[data-theme="dark"] .series-card-orient.is-landscape { color: #93c5fd; }
+[data-theme="dark"] .series-card-orient.is-portrait { color: #fbbf24; }
+.series-card-genres { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.series-card-tag-badge { display: inline-flex; align-items: center; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; line-height: 1.45; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-border); white-space: nowrap; }
+

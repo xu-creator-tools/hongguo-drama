@@ -1,5 +1,5 @@
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
-const { cleanTitle, appCover } = require('./hongguo-app-search');
+const { cleanTitle, appCover, normalizeCelebrities, normalizeTagInfo, normalizeRecTags } = require('./hongguo-app-search');
 const { normalizeCoverUrl } = require('./cover-url');
 
 const SITE = 'https://hongguoduanju.com';
@@ -50,8 +50,30 @@ function cards(rows, contentTypes) {
         if (tags.length >= 4) break;
       }
     }
+    const detail = video.video_detail && typeof video.video_detail === 'object' ? video.video_detail : {};
+    const recordNumber = cleanTitle(detail.record_info?.record_number ?? video.record_info?.record_number ?? detail.record_number ?? '');
+    const copyright = cleanTitle(video.copyright ?? detail.copyright ?? '');
+    const celebrities = normalizeCelebrities(video.celebrities ?? detail.celebrities, detail.actor ?? video.actor, detail.role ?? video.role);
+    const rawDuration = Number(video.duration ?? detail.duration);
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.floor(rawDuration) : null;
+    const vertical = typeof video.vertical === 'boolean' ? video.vertical : (typeof detail.vertical === 'boolean' ? detail.vertical : null);
+    const rawPlay = video.play_cnt ?? detail.series_play_cnt ?? video.series_play_cnt ?? video.play_count;
+    const playCount = rawPlay !== null && rawPlay !== undefined && rawPlay !== '' && typeof rawPlay !== 'boolean' && Number.isFinite(Number(rawPlay)) && Number(rawPlay) >= 0 ? Math.floor(Number(rawPlay)) : null;
+    const tagInfo = normalizeTagInfo(video.tag_info ?? detail.video_tag_info);
+    const recTags = normalizeRecTags(video.rec_tags);
+    const rawCreate = Number(video.create_time ?? detail.create_time);
+    const createTime = Number.isFinite(rawCreate) && rawCreate > 0 ? Math.floor(rawCreate) : null;
     return [{ series_id: id, series_title: title, cover: catalogCover(video.cover), episode_count: parseSearchInteger(video.episode_cnt) || 0,
       description: cleanTitle(video.video_desc || video.series_intro), tags, completion_status: 'unknown',
+      ...(recordNumber ? { record_number: recordNumber } : {}),
+      ...(copyright ? { copyright } : {}),
+      ...(celebrities.length ? { celebrities } : {}),
+      ...(duration !== null ? { duration } : {}),
+      ...(vertical !== null ? { vertical } : {}),
+      ...(playCount !== null ? { play_count: playCount } : {}),
+      ...(tagInfo ? { tag_info: tagInfo } : {}),
+      ...(recTags.length ? { rec_tags: recTags } : {}),
+      ...(createTime !== null ? { create_time: createTime } : {}),
       source: 'hongguo', url: `${SITE}/detail?series_id=${id}` }];
   });
 }

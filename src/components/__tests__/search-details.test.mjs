@@ -8,6 +8,7 @@ const i18n = { t: formatMessage, useLanguage: () => 'zh-CN:zh-CN', getLanguage: 
 import { transformSync } from 'esbuild';
 import { rankSearchResults, formatSearchRating, formatSearchHeat } from '../searchRanking.mjs';
 import { applyTasteFilter } from '../tasteFilter.mjs';
+import * as metadataFormat from '../metadataFormat.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const qualityOptions = JSON.parse(fs.readFileSync(new URL('../../native/quality-options.json', import.meta.url), 'utf8'));
@@ -59,8 +60,12 @@ function mount(file, props, api) {
     '../i18n': i18n,
     react, './HongguoDownload.css': {}, './SearchPanel': 'SearchPanel', './SeasonSwitcher': 'SeasonSwitcher',
     './SeriesQuickActions': 'SeriesQuickActions',
+    './SeriesMetaBlock': 'SeriesMetaBlock',
+    './SeriesCardMeta': 'SeriesCardMeta',
+    './SeriesSplitDetailPane': 'SeriesSplitDetailPane',
+    './metadataFormat.mjs': metadataFormat,
     './Browse.css': {}, './useDialogKeyboard': () => {},
-    './icons': Object.fromEntries(['Film', 'Download', 'CheckSquare', 'Square', 'RefreshCw', 'Folder', 'Link2', 'Search', 'Play', 'ExternalLink', 'Check', 'X'].map(name => [name, name])),
+    './icons': Object.fromEntries(['Film', 'Download', 'CheckSquare', 'Square', 'RefreshCw', 'Folder', 'Link2', 'Search', 'Play', 'Pause', 'ExternalLink', 'Check', 'X'].map(name => [name, name])),
     './useMediaSources': () => sources,
     './mediaSourcesModel.mjs': { mediaSourceLabel: () => '红果' },
     './searchRanking.mjs': { rankSearchResults, formatSearchRating, formatSearchHeat },
@@ -100,7 +105,22 @@ function mount(file, props, api) {
 
 test('search details preserve real metadata, fold long intros, and ignore stale or failed public details', async () => {
   const intro = '女主回到家乡，带领村民重新开始。'.repeat(12);
-  const result = { series_id: '12345678', series_title: '回家', cover: 'https://example.invalid/search-cover.jpg', description: intro };
+  const result = {
+    series_id: '12345678',
+    series_title: '回家',
+    cover: 'https://example.invalid/search-cover.jpg',
+    description: intro,
+    copyright: '星辰影业',
+    vertical: false,
+    play_count: 12345,
+    duration: 4649,
+    record_number: '网微剧备字(2026)第001号',
+    celebrities: [{ celebrity_id: '1', nickname: '张三', role_name: '男主' }],
+    tag_info: { text: '新剧', bg_color: '#ff4d4f' },
+    published_at: 1746770855000,
+    favorite_count: 964,
+    tags: ['都市', '情感'],
+  };
   let resolved = { series_id: result.series_id, series_title: result.series_title, cover: 'https://example.invalid/detail-cover.jpg', total: 1, episodes: [{ vid: '87654321', vid_index: 1 }] };
   let selected;
   const requests = [];

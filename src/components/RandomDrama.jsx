@@ -4,6 +4,7 @@ import { Film, Play, RefreshCw } from './icons';
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { loadRandomPool, pickRandomDrama, playRecommendedDrama } from './randomDramaModel.mjs';
+import SeriesCardMeta from './SeriesCardMeta';
 import './RandomDrama.css';
 
 export function DramaPoster({ item, className = '' }) {
@@ -120,8 +121,7 @@ export default function RandomDrama({ active, refreshKey = 0, onNavigate }) {
         <DramaPoster item={selected} />
         <div className="random-drama-result-copy"><p className="drama-source-label">{sourceLabel(selected.source)}{t(" · 随机抽取")}</p>
           <h3>{selected.series_title}</h3>
-          {selected.episode_count > 0 && <p>{t("共 ")}{t(selected.episode_count)}{t(" 集")}</p>}
-          {selected.tags?.length > 0 && <p className="random-drama-tags">{selected.tags.join(' · ')}</p>}
+          <SeriesCardMeta item={selected} heatText={selected.heat || ''} maxTags={3} />
           <div className="random-drama-actions">
             <button className="btn btn-primary" disabled={resolving || shaking} onClick={play}><Play size={16} />{t(resolving ? '正在打开…' : '在剧库播放')}</button>
             <button className="btn btn-outline" disabled={resolving || shaking} onClick={draw}><RefreshCw size={15} />{t("再抽一次")}</button>

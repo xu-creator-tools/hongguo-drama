@@ -6,14 +6,27 @@ import { Film, Download, CheckSquare, Square, RefreshCw, Folder, Link2, Search, 
 import SearchPanel from './SearchPanel';
 import SeasonSwitcher from './SeasonSwitcher';
 import SeriesQuickActions from './SeriesQuickActions';
+import SeriesMetaBlock from './SeriesMetaBlock';
+import SeriesSplitDetailPane from './SeriesSplitDetailPane';
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
+import { formatMetricCount, mergeSeriesMetadata, pickDownloadSeriesMeta } from './metadataFormat.mjs';
 
 
-function HongguoDownload({ onNavigate, active = true }) {
+function HongguoDownload({ onNavigate, active = true, externalSearch = null }) {
   useLanguage();
   const mobile = window.electronAPI.platform === 'android';
+  const [isWideDesktop, setIsWideDesktop] = useState(() => (
+    !mobile && typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth >= 960
+  ));
+  useEffect(() => {
+    if (mobile || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const onResize = () => setIsWideDesktop(typeof window.innerWidth === 'number' && window.innerWidth >= 960);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [mobile]);
+  const splitMode = !mobile && isWideDesktop;
   const { sources: mediaSources, revision: sourceRevision } = useMediaSources();
   const [tab, setTab] = useState('search'); // 'search' | 'input'
   const [inputUrl, setInputUrl] = useState('');
@@ -23,8 +36,12 @@ function HongguoDownload({ onNavigate, active = true }) {
 
   // 短剧解析结果
   const [seriesData, setSeriesData] = useState(null); // { series_id, series_title, cover, total, episodes: [...] }
+  const [selectionSeq, setSelectionSeq] = useState(0);
   const [publicIntro, setPublicIntro] = useState(null);
   const [introExpanded, setIntroExpanded] = useState(false);
+  const [showEpisodeSocial, setShowEpisodeSocial] = useState(false);
+  const [pendingSearch, setPendingSearch] = useState(null);
+  const lastExternalSearchTs = useRef(0);
   const seriesDescription = [seriesData?.description, seriesData?.intro, seriesData?.series_intro]
     .find(value => typeof value === 'string' && value.trim())?.trim() || '';
   const description = seriesDescription || (publicIntro?.seriesId === seriesData?.series_id ? publicIntro?.description : '') || '';
@@ -54,19 +71,58 @@ function HongguoDownload({ onNavigate, active = true }) {
   useEffect(() => {
     setIntroExpanded(false);
     setPublicIntro(null);
-    if (!seriesData || seriesDescription || !/^\d{6,30}$/.test(String(seriesData.series_id))) return;
+    if (!seriesData || !/^\d{6,30}$/.test(String(seriesData.series_id))) return;
+    if (typeof window.electronAPI?.getPublicDetails !== 'function') return;
+    const seriesId = String(seriesData.series_id);
+    const needsDescription = !seriesDescription;
+    const needsMeta = !(seriesData.published_at || seriesData.create_time)
+      || seriesData.favorite_count == null
+      || !seriesData.record_number
+      || !(Array.isArray(seriesData.celebrities) && seriesData.celebrities.length > 0);
+    if (!needsDescription && !needsMeta) return;
     let cancelled = false;
-    const seriesId = seriesData.series_id;
-    setPublicIntro({ seriesId, loading: true });
+    if (needsDescription) setPublicIntro({ seriesId, loading: true });
     Promise.resolve().then(() => window.electronAPI.getPublicDetails(seriesId)).then(data => {
-      if (cancelled) return;
-      const intro = data?.success && String(data.series_id) === String(seriesId) && typeof data.description === 'string' ? data.description.trim() : '';
-      setPublicIntro({ seriesId, description: intro, loading: false, failed: !data?.success });
+      if (cancelled || String(seriesIdRef.current) !== seriesId) return;
+      const validForSeries = data?.success && (!data.series_id || String(data.series_id) === seriesId);
+      if (needsDescription) {
+        const intro = validForSeries && typeof data.description === 'string' ? data.description.trim() : '';
+        setPublicIntro({ seriesId, description: intro, loading: false, failed: !data?.success });
+      }
+      if (validForSeries) {
+        const patch = {
+          ...(data.favorite_count != null ? { favorite_count: data.favorite_count } : {}),
+          ...(data.published_at ? { published_at: data.published_at } : {}),
+          ...(data.record_number ? { record_number: data.record_number } : {}),
+          ...(Array.isArray(data.celebrities) && data.celebrities.length ? { celebrities: data.celebrities } : {}),
+          ...(data.like_count != null ? { like_count: data.like_count } : {}),
+          ...(data.rating != null ? { rating: data.rating } : {}),
+          ...(data.copyright ? { copyright: data.copyright } : {}),
+          ...(data.duration ? { duration: data.duration } : {}),
+          ...(data.play_count != null ? { play_count: data.play_count } : {}),
+          ...(data.tag_info ? { tag_info: data.tag_info } : {}),
+          ...(typeof data.vertical === 'boolean' ? { vertical: data.vertical } : {}),
+          ...(data.description ? { description: data.description } : {}),
+        };
+        if (Object.keys(patch).length) {
+          setSeriesData(prev => (prev && String(prev.series_id) === seriesId ? mergeSeriesMetadata(prev, patch) : prev));
+        }
+      }
     }).catch(() => {
-      if (!cancelled) setPublicIntro({ seriesId, loading: false, failed: true });
+      if (!cancelled && needsDescription) setPublicIntro({ seriesId, loading: false, failed: true });
     });
     return () => { cancelled = true; };
-  }, [seriesData, seriesDescription]);
+  }, [seriesData?.series_id, selectionSeq]);
+
+  useEffect(() => {
+    if (!externalSearch?.term || !externalSearch.ts || externalSearch.ts === lastExternalSearchTs.current) return;
+    lastExternalSearchTs.current = externalSearch.ts;
+    resolveRequest.current++;
+    pendingResolve.current = null;
+    setLoading(false);
+    setTab('search');
+    setPendingSearch({ term: externalSearch.term, ts: externalSearch.ts });
+  }, [externalSearch]);
 
   useEffect(() => () => { resolveRequest.current++; }, []);
   useEffect(() => { if (!active) { resolveRequest.current++; playPending.current = false; setLoading(false); setSwitchingSeasonId(''); pendingResolve.current = null; } }, [active]);
@@ -153,6 +209,13 @@ function HongguoDownload({ onNavigate, active = true }) {
     setTab(next);
   };
 
+  const handleSearchTerm = (term) => {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    switchTab('search');
+    setPendingSearch({ term: clean, ts: Date.now() });
+  };
+
   // 搜索选中一部剧后：复用既有的选集下载界面
   const handleSeriesFromSearch = async (data, viewDetails = false) => {
     if (searchVersion !== resolveRequest.current) return;
@@ -174,6 +237,7 @@ function HongguoDownload({ onNavigate, active = true }) {
     setErrorMsg('');
     setTab('input');
     setSeriesData(data);
+    setSelectionSeq(seq => seq + 1);
     clearTextExport();
     setSelectedVids(new Set((data.episodes || []).filter((ep) => !ep.locked).map((ep) => ep.vid)));
     setSuccessMsg(isUpcoming
@@ -205,6 +269,7 @@ function HongguoDownload({ onNavigate, active = true }) {
       if (request !== resolveRequest.current) return;
       if (res?.success && res.data) {
         setSeriesData(res.data);
+        setSelectionSeq(seq => seq + 1);
         // 默认全选免费公开集；海外已登录会员的付费集（account_locked）不自动批量勾选，防手滑批量抓取触发封号。
         const allVids = new Set(res.data.episodes.filter((ep) => !ep.locked && !ep.account_locked).map((ep) => ep.vid));
         setSelectedVids(allVids);
@@ -310,6 +375,7 @@ function HongguoDownload({ onNavigate, active = true }) {
       if (request !== resolveRequest.current) return;
       if (!res?.success || !res.data) throw new Error(res?.error || '切换季数失败，请重试');
       setSeriesData(res.data);
+      setSelectionSeq(seq => seq + 1);
       setRangeInput('');
       clearTextExport();
       setSelectedVids(new Set(res.data.episodes.filter((ep) => !ep.locked && !ep.account_locked).map((ep) => ep.vid)));
@@ -400,16 +466,17 @@ function HongguoDownload({ onNavigate, active = true }) {
     }
   };
 
-  // 提交批量下载
-  const handleBatchDownload = async () => {
-    if (!seriesData || selectedVids.size === 0) {
+  // 提交批量下载（兼容传统选集页与桌面宽屏双栏工作台）
+  const submitBatchDownload = async (targetSeries, selectedEps) => {
+    if (!targetSeries || !selectedEps?.length) {
       setErrorMsg('请至少勾选一集欲下载的短剧');
       return;
     }
-    const selectedEps = seriesData.episodes.filter((ep) => !ep.locked && selectedVids.has(ep.vid));
-    const kinds = isHongguoSource ? { ...exportKinds } : { danmaku: false, comments: false, reviews: false };
+    const targetIsHongguo = /^\d{6,30}$/.test(String(targetSeries.series_id || ''));
+    const kinds = targetIsHongguo ? { ...exportKinds } : { danmaku: false, comments: false, reviews: false };
     const wantExport = kinds.danmaku || kinds.comments || kinds.reviews;
-    const request = { requestId: crypto.randomUUID(), seriesId: seriesData.series_id, kinds, done: !wantExport, total: selectedEps.length };
+    seriesIdRef.current = targetSeries.series_id;
+    const request = { requestId: crypto.randomUUID(), seriesId: targetSeries.series_id, kinds, done: !wantExport, total: selectedEps.length };
     textExportRequest.current = request;
     setExportNote(wantExport ? '正在后台导出文字数据…' : '');
     const kindLabel = kinds.danmaku && kinds.comments ? '弹幕与评论' : kinds.comments && !kinds.danmaku ? '评论' : '弹幕';
@@ -420,16 +487,17 @@ function HongguoDownload({ onNavigate, active = true }) {
     setSuccessMsg('');
     try {
       const res = await window.electronAPI.hongguoDownloadBatch({
-        seriesId: seriesData.series_id,
-        seriesTitle: seriesData.series_title,
+        seriesId: targetSeries.series_id,
+        seriesTitle: targetSeries.series_title,
         episodes: selectedEps,
         quality: downloadQuality,
         export: kinds,
         requestId: request.requestId,
+        seriesMeta: pickDownloadSeriesMeta(targetSeries),
       });
-      const isCurrent = () => textExportRequest.current === request && seriesIdRef.current === request.seriesId;
+      const isCurrent = () => textExportRequest.current === request && String(seriesIdRef.current) === String(request.seriesId);
       if (res.success) {
-        if (isHongguoSource) {
+        if (targetIsHongguo) {
           // 偏好保存失败不改变已提交的视频任务或后台导出结果。
           Promise.resolve().then(() => window.electronAPI.saveSettings({ export_text: kinds })).then(saved => {
             if (!saved?.success) throw new Error(saved?.error || '请稍后重试');
@@ -445,7 +513,7 @@ function HongguoDownload({ onNavigate, active = true }) {
         setErrorMsg(res.error || '提交下载失败');
       }
     } catch (err) {
-      if (textExportRequest.current === request && seriesIdRef.current === request.seriesId) {
+      if (textExportRequest.current === request && String(seriesIdRef.current) === String(request.seriesId)) {
         textExportRequest.current = null;
         setExportNote('');
         setExportProgress(null);
@@ -456,45 +524,152 @@ function HongguoDownload({ onNavigate, active = true }) {
     }
   };
 
+  const submitDanmakuOnly = async (targetSeries, selectedEps) => {
+    const targetIsHongguo = /^\d{6,30}$/.test(String(targetSeries?.series_id || ''));
+    if (!targetSeries || !targetIsHongguo || !selectedEps?.length || typeof window.electronAPI?.exportDanmakuOnly !== 'function') {
+      if (!targetSeries || !selectedEps?.length) setErrorMsg('请至少勾选一集欲下载的短剧');
+      return;
+    }
+    const kinds = { danmaku: true, comments: false, reviews: false };
+    const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `dm-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    seriesIdRef.current = targetSeries.series_id;
+    const request = { requestId, seriesId: targetSeries.series_id, kinds, done: false, total: selectedEps.length };
+    textExportRequest.current = request;
+    setExportNote('正在后台导出弹幕…');
+    setExportProgress({ requestId, status: 'running', kindLabel: '弹幕', done: 0, total: selectedEps.length, percent: 0, vidIndex: null, items: 0 });
+    setExportSettingsNote('');
+    setSubmitting(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await window.electronAPI.exportDanmakuOnly({
+        seriesId: targetSeries.series_id,
+        seriesTitle: targetSeries.series_title,
+        episodes: selectedEps,
+        requestId,
+      });
+      const isCurrent = () => textExportRequest.current === request && String(seriesIdRef.current) === String(request.seriesId);
+      if (res?.success) {
+        if (isCurrent()) setSuccessMsg(`已开始后台导出 ${res.count} 集弹幕（不下载视频），完成后自动保存到剧集下载目录。`);
+      } else if (isCurrent()) {
+        textExportRequest.current = null;
+        setExportNote('');
+        setExportProgress(null);
+        setErrorMsg(res?.error || '弹幕导出提交失败');
+      }
+    } catch (err) {
+      if (textExportRequest.current === request && String(seriesIdRef.current) === String(request.seriesId)) {
+        textExportRequest.current = null;
+        setExportNote('');
+        setExportProgress(null);
+        setErrorMsg('弹幕导出异常: ' + err.message);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openExportFolder = async (directory) => {
+    try {
+      const opener = window.electronAPI?.openExportFolder || window.electronAPI?.showInFolder;
+      const res = await opener?.(directory);
+      if (res && res.success === false) setErrorMsg(res.error || '无法打开文件夹');
+    } catch (err) {
+      setErrorMsg(err?.message || '无法打开文件夹');
+    }
+  };
+
+  const handleBatchDownload = async () => {
+    if (!seriesData || selectedVids.size === 0) {
+      setErrorMsg('请至少勾选一集欲下载的短剧');
+      return;
+    }
+    const selectedEps = seriesData.episodes.filter((ep) => !ep.locked && selectedVids.has(ep.vid));
+    await submitBatchDownload(seriesData, selectedEps);
+  };
+
   return (
-    <div className="hongguo-container">
-      {/* 头部 Banner 区 */}
-      <div className="hongguo-hero">
-        <div className="hero-icon">
-          <Film size={32} />
+    <div className={`hongguo-container ${splitMode ? 'is-split-workbench' : ''}`}>
+      {/* 头部 Banner 区（窄屏/移动端保留；宽屏工作台紧凑直达搜索） */}
+      {!splitMode && (
+        <div className="hongguo-hero">
+          <div className="hero-icon">
+            <Film size={32} />
+          </div>
+          <div className="hero-text">
+            <h2>{t("找到下一部好剧")}</h2>
+            <p>{t(mobile ? '搜到就能看，也可单独查看详情、选择下载。' : '搜一个剧名，或粘贴分享链接。选择喜欢的集数，保存到本地慢慢看。')}</p>
+          </div>
         </div>
-        <div className="hero-text">
-          <h2>{t("找到下一部好剧")}</h2>
-          <p>{t(mobile ? '搜到就能看，也可单独查看详情、选择下载。' : '搜一个剧名，或粘贴分享链接。选择喜欢的集数，保存到本地慢慢看。')}</p>
+      )}
+
+      {/* 方式切换（宽屏搜索态已内嵌至搜索卡片右上角，链接态保留紧凑切换） */}
+      {(!splitMode || tab === 'input') && (
+        <div className="mode-tabs">
+          <button
+            className={`mode-tab ${tab === 'search' ? 'active' : ''}`}
+            onClick={() => switchTab('search')}
+          >
+            <Search size={16} />
+            <span>{t("搜索剧集")}</span>
+          </button>
+          <button
+            className={`mode-tab ${tab === 'input' ? 'active' : ''}`}
+            onClick={() => switchTab('input')}
+          >
+            <Link2 size={16} />
+            <span>{t("粘贴链接 / ID")}</span>
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* 方式切换 */}
-      <div className="mode-tabs">
-        <button
-          className={`mode-tab ${tab === 'search' ? 'active' : ''}`}
-          onClick={() => switchTab('search')}
-        >
-          <Search size={16} />
-          <span>{t("搜索剧集")}</span>
-        </button>
-        <button
-          className={`mode-tab ${tab === 'input' ? 'active' : ''}`}
-          onClick={() => switchTab('input')}
-        >
-          <Link2 size={16} />
-          <span>{t("粘贴链接 / ID")}</span>
-        </button>
-      </div>
-
-      <div hidden={tab !== 'search'}>
+      <div hidden={tab !== 'search'} className={splitMode ? 'hongguo-search-pane-wrap' : undefined}>
         <SearchPanel
           active={active && tab === 'search'}
+          externalSearch={pendingSearch}
+          splitMode={splitMode}
           onSelectSeries={handleSeriesFromSearch}
           onViewSeries={mobile ? data => handleSeriesFromSearch(data, true) : undefined}
           onSwitchToInput={() => switchTab('input')}
+          renderDetailPane={splitMode ? (selectedSeries, { onSearchTerm, onSelectDirectSeries }) => (
+            <SeriesSplitDetailPane
+              series={selectedSeries}
+              active={active && tab === 'search'}
+              onNavigate={onNavigate}
+              onSearchTerm={onSearchTerm}
+              onToast={(text, type) => {
+                if (type === 'error') { setErrorMsg(text); setSuccessMsg(''); }
+                else { setSuccessMsg(text); setErrorMsg(''); }
+              }}
+              enableQuality
+              downloadQuality={downloadQuality}
+              onDownloadQualityChange={setDownloadQuality}
+              qualityLoading={qualityLoading}
+              enableTextExport
+              exportKinds={exportKinds}
+              onExportKindsChange={setExportKinds}
+              exportProgress={exportProgress && String(exportProgress.requestId) && String(textExportRequest.current?.seriesId) === String(selectedSeries?.series_id) ? exportProgress : null}
+              exportNote={String(textExportRequest.current?.seriesId) === String(selectedSeries?.series_id) ? exportNote : ''}
+              exportSettingsNote={String(textExportRequest.current?.seriesId) === String(selectedSeries?.series_id) ? exportSettingsNote : ''}
+              onTogglePauseExport={togglePauseBatchExport}
+              onCancelExport={cancelBatchExport}
+              onCloseExportProgress={() => setExportProgress(null)}
+              onOpenExportFolder={openExportFolder}
+              onDanmakuOnlyDownload={submitDanmakuOnly}
+              onBatchDownload={submitBatchDownload}
+              enableSeasonSwitcher
+              switchingSeasonId={switchingSeasonId}
+              onSelectSeason={(target) => {
+                if (target?.series_id) onSelectDirectSeries(target);
+              }}
+            />
+          ) : null}
         />
       </div>
+      {(!splitMode || tab === 'input') && (
+        <div className={splitMode ? 'hongguo-input-scroll' : undefined}>
       {tab === 'input' && (
         /* 解析输入卡片 */
         <div className="hongguo-card">
@@ -543,16 +718,16 @@ function HongguoDownload({ onNavigate, active = true }) {
         </div>
       )}
 
-      {/* 搜索模式下的提示信息（解析卡片被替换了，这里单独显示） */}
-      {tab === 'search' && (errorMsg || successMsg) && (
+      {/* 搜索模式下的提示信息（非双栏模式时独立显示） */}
+      {!splitMode && tab === 'search' && (errorMsg || successMsg) && (
         <div className="hongguo-card" style={{ marginTop: 0 }}>
           {errorMsg && <div className="alert alert-error" role="alert">{t(errorMsg)}</div>}
           {successMsg && <div className="alert alert-success" role="status">{t(successMsg)}</div>}
         </div>
       )}
 
-      {/* 剧集列表与选择控制 */}
-      {seriesData && (
+      {/* 剧集列表与选择控制（非双栏模式或粘贴链接模式） */}
+      {(!splitMode || tab === 'input') && seriesData && (
         <div className="hongguo-card episode-section">
           {/* 短剧元信息 */}
           <div className="series-header">
@@ -580,6 +755,14 @@ function HongguoDownload({ onNavigate, active = true }) {
                     </>
                   )}
                 </div>
+                <SeriesMetaBlock
+                  detail={seriesData}
+                  onSearchTerm={handleSearchTerm}
+                  onFeedback={(text, type) => {
+                    if (type === 'error') { setErrorMsg(text); setSuccessMsg(''); }
+                    else { setSuccessMsg(text); setErrorMsg(''); }
+                  }}
+                />
                 <SeriesQuickActions
                   seriesId={seriesData.series_id}
                   title={seriesData.series_title}
@@ -803,11 +986,19 @@ function HongguoDownload({ onNavigate, active = true }) {
                 onKeyDown={(e) => isSubmitKey(e) && handleApplyRange()}
               />
               <button className="btn-chip btn-chip-primary" onClick={handleApplyRange}>{t("应用")}</button>
+              <label className="episode-social-toggle">
+                <input
+                  type="checkbox"
+                  checked={showEpisodeSocial}
+                  onChange={(e) => setShowEpisodeSocial(e.target.checked)}
+                />
+                <span>{t("显示点赞评论")}</span>
+              </label>
             </div>
           </div>
 
           {/* 剧集网格列表 */}
-          <div className="episode-grid">
+          <div className={`episode-grid ${showEpisodeSocial ? 'with-social' : ''}`}>
             {seriesData.episodes.map((ep) => {
               const isChecked = selectedVids.has(ep.vid);
               return (
@@ -826,6 +1017,12 @@ function HongguoDownload({ onNavigate, active = true }) {
                   <div className="episode-info">
                     <span className="episode-num">{t("第 {0} 集", [String(ep.vid_index).padStart(2, '0')])}</span>
                     {t(ep.locked ? <span className="episode-title">{t("锁定 · 需在来源解锁")}</span> : ep.title && <span className="episode-title">{ep.title}</span>)}
+                    {showEpisodeSocial && (ep.like_count != null || ep.comment_count != null) && (
+                      <span className="episode-social-stats">
+                        {ep.like_count != null && <span title={t("点赞数")}>♥ {formatMetricCount(ep.like_count)}</span>}
+                        {ep.comment_count != null && <span title={t("评论数")}>💬 {formatMetricCount(ep.comment_count)}</span>}
+                      </span>
+                    )}
                   </div>
                 </button>
               );
@@ -833,6 +1030,8 @@ function HongguoDownload({ onNavigate, active = true }) {
           </div>
             </>
           )}
+        </div>
+      )}
         </div>
       )}
     </div>

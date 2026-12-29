@@ -1,7 +1,7 @@
 // App「近期上新」目录补搜：官网搜索索引与 App 不同步时，用 App 分类接口
 // （线上时间倒序）补齐当天刚上线、官网搜索还查不到的短剧。
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
-const { cleanTitle } = require('./hongguo-app-search');
+const { cleanTitle, normalizeCelebrities, normalizeTagInfo, normalizeRecTags } = require('./hongguo-app-search');
 const { catalogCover } = require('./hongguo-app-catalog');
 
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
@@ -55,6 +55,19 @@ function newReleaseFromRow(row) {
     if (Number.isFinite(n) && n > 0 && n <= 10) { rating = Math.round(n * 10) / 10; break; }
   }
   const heatText = labels.find(label => /[\d.,]+\s*[万亿]?\s*(?:热度|在看|播放|人看)/.test(label)) || '';
+  const detail = row.video_detail && typeof row.video_detail === 'object' ? row.video_detail : {};
+  const recordNumber = cleanTitle(detail.record_info?.record_number ?? row.record_info?.record_number ?? detail.record_number ?? '');
+  const copyright = cleanTitle(row.copyright ?? detail.copyright ?? '');
+  const celebrities = normalizeCelebrities(row.celebrities ?? detail.celebrities, detail.actor ?? row.actor, detail.role ?? row.role);
+  const rawDuration = Number(row.duration ?? detail.duration);
+  const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.floor(rawDuration) : null;
+  const vertical = typeof row.vertical === 'boolean' ? row.vertical : (typeof detail.vertical === 'boolean' ? detail.vertical : null);
+  const rawPlay = row.play_cnt ?? detail.series_play_cnt ?? row.series_play_cnt ?? row.play_count;
+  const playCount = rawPlay !== null && rawPlay !== undefined && rawPlay !== '' && typeof rawPlay !== 'boolean' && Number.isFinite(Number(rawPlay)) && Number(rawPlay) >= 0 ? Math.floor(Number(rawPlay)) : null;
+  const tagInfo = normalizeTagInfo(row.tag_info ?? detail.video_tag_info);
+  const recTags = normalizeRecTags(row.rec_tags);
+  const rawCreate = Number(row.create_time ?? detail.create_time);
+  const createTime = Number.isFinite(rawCreate) && rawCreate > 0 ? Math.floor(rawCreate) : null;
   return {
     series_id: id,
     series_title: title,
@@ -64,6 +77,15 @@ function newReleaseFromRow(row) {
     tags: labels.filter(label => label !== '新剧' && label !== '今日上新').slice(0, 4),
     ...(rating !== null ? { rating } : {}),
     ...(heatText ? { heat: heatText } : {}),
+    ...(recordNumber ? { record_number: recordNumber } : {}),
+    ...(copyright ? { copyright } : {}),
+    ...(celebrities.length ? { celebrities } : {}),
+    ...(duration !== null ? { duration } : {}),
+    ...(vertical !== null ? { vertical } : {}),
+    ...(playCount !== null ? { play_count: playCount } : {}),
+    ...(tagInfo ? { tag_info: tagInfo } : {}),
+    ...(recTags.length ? { rec_tags: recTags } : {}),
+    ...(createTime !== null ? { create_time: createTime } : {}),
     new_release: true,
     ...(releasedToday ? { released_today: true } : {}),
     source: 'hongguo',
@@ -84,6 +106,15 @@ function collectRows(rows) {
     if (!existing.cover) existing.cover = item.cover;
     if (!existing.description) existing.description = item.description;
     if (!existing.episode_count) existing.episode_count = item.episode_count;
+    if (!existing.record_number && item.record_number) existing.record_number = item.record_number;
+    if (!existing.copyright && item.copyright) existing.copyright = item.copyright;
+    if ((!existing.celebrities || !existing.celebrities.length) && item.celebrities?.length) existing.celebrities = item.celebrities;
+    if (existing.duration == null && item.duration != null) existing.duration = item.duration;
+    if (existing.vertical == null && item.vertical != null) existing.vertical = item.vertical;
+    if (existing.play_count == null && item.play_count != null) existing.play_count = item.play_count;
+    if (!existing.tag_info && item.tag_info) existing.tag_info = item.tag_info;
+    if ((!existing.rec_tags || !existing.rec_tags.length) && item.rec_tags?.length) existing.rec_tags = item.rec_tags;
+    if (existing.create_time == null && item.create_time != null) existing.create_time = item.create_time;
   }
   return [...seen.values()];
 }

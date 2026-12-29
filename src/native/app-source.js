@@ -1346,9 +1346,62 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
     const seriesTitle = typeof vd.series_title === 'string' && vd.series_title ? vd.series_title : '未命名短剧';
     const seriesCover = safeDetailCover(vd.series_cover || vd.cover_url);
     const nonNegativeInt = value => {
-        if (value === null || value === undefined || value === '') return null;
+        if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
         const num = Number(value);
         return Number.isFinite(num) && num >= 0 ? Math.floor(num) : null;
+    };
+    const positiveInt = value => {
+        const num = nonNegativeInt(value);
+        return num !== null && num > 0 ? num : null;
+    };
+    const cleanMetaText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+    const normalizeMetaCelebrities = (rawList, fallbackActor = '', fallbackRole = '') => {
+        const result = [];
+        const seen = new Set();
+        if (Array.isArray(rawList)) {
+            for (const entry of rawList) {
+                if (!entry || typeof entry !== 'object') continue;
+                const nickname = cleanMetaText(entry.nickname ?? entry.name ?? entry.actor_name);
+                if (!nickname) continue;
+                const celebrityId = typeof entry.celebrity_id === 'number' && !Number.isSafeInteger(entry.celebrity_id)
+                    ? ''
+                    : String(entry.celebrity_id ?? entry.id ?? entry.actor_id ?? '').trim();
+                const key = celebrityId || nickname;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                result.push({
+                    celebrity_id: celebrityId,
+                    nickname,
+                    role_name: cleanMetaText(entry.role_name ?? entry.role ?? entry.character_name),
+                    sub_title: cleanMetaText(entry.sub_title ?? entry.subtitle ?? entry.title),
+                });
+            }
+        }
+        if (!result.length && typeof fallbackActor === 'string' && fallbackActor.trim()) {
+            const actors = fallbackActor.split(/[,，、/]+/).map(cleanMetaText).filter(Boolean);
+            const roles = typeof fallbackRole === 'string'
+                ? fallbackRole.split(/[,，、/]+/).map(cleanMetaText).filter(Boolean)
+                : [];
+            for (let i = 0; i < actors.length; i += 1) {
+                const nickname = actors[i];
+                if (seen.has(nickname)) continue;
+                seen.add(nickname);
+                result.push({
+                    celebrity_id: '',
+                    nickname,
+                    role_name: roles[i] || (actors.length === 1 ? cleanMetaText(fallbackRole) : ''),
+                    sub_title: '',
+                });
+            }
+        }
+        return result;
+    };
+    const normalizeMetaTagInfo = raw => {
+        if (!raw || typeof raw !== 'object') return null;
+        const text = cleanMetaText(raw.text);
+        if (!text) return null;
+        const bgColor = typeof raw.bg_color === 'string' ? raw.bg_color.trim() : '';
+        return { text, ...(bgColor ? { bg_color: bgColor } : {}) };
     };
     const episodes = rows.map((item, index) => {
         const vid = String(item?.vid || '');
@@ -1359,6 +1412,7 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
         const vidIndex = Number(item.vid_index);
         const epLikeCount = nonNegativeInt(item.digged_count ?? item.digg_count ?? item.like_count);
         const epCommentCount = nonNegativeInt(item.comment_count);
+        const epDuration = positiveInt(item.duration);
         return {
             vid,
             vid_index: Number.isSafeInteger(vidIndex) && vidIndex > 0 ? vidIndex : index + 1,
@@ -1369,6 +1423,8 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
             content_type: contentType,
             web_available: null,
             locked: item.disable_play === true,
+            ...(epDuration !== null ? { duration: epDuration } : {}),
+            ...(typeof item.vertical === 'boolean' ? { vertical: item.vertical } : {}),
             ...(epLikeCount !== null ? { like_count: epLikeCount } : {}),
             ...(epCommentCount !== null ? { comment_count: epCommentCount } : {}),
         };
@@ -1379,6 +1435,16 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
         throw Object.assign(new Error('App 详情分集列表不完整'), { code: 'INVALID_RESPONSE' });
     }
     const seriesDigg = nonNegativeInt(vd.digg_cnt ?? vd.series_like_count ?? vd.like_count);
+    const recordNumber = cleanMetaText(vd.record_info?.record_number ?? vd.record_number);
+    const copyright = cleanMetaText(vd.copyright);
+    const celebrities = normalizeMetaCelebrities(vd.celebrities, vd.actor, vd.role);
+    const duration = positiveInt(vd.duration);
+    const playCount = nonNegativeInt(vd.series_play_cnt ?? vd.play_cnt ?? vd.play_count);
+    const createTime = positiveInt(vd.create_time);
+    const tagInfo = normalizeMetaTagInfo(vd.video_tag_info ?? vd.tag_info);
+    const vertical = typeof rows[0]?.vertical === 'boolean'
+        ? rows[0].vertical
+        : (typeof vd.vertical === 'boolean' ? vd.vertical : null);
     return {
         series_id: sid,
         series_title: seriesTitle,
@@ -1389,6 +1455,14 @@ async function fetchAppEpisodeList(seriesId, options = {}) {
         web_accessible_episodes: null,
         episodes,
         ...(seriesDigg !== null && seriesDigg > 0 ? { like_count: seriesDigg } : {}),
+        ...(recordNumber ? { record_number: recordNumber } : {}),
+        ...(copyright ? { copyright } : {}),
+        ...(celebrities.length ? { celebrities } : {}),
+        ...(duration !== null ? { duration } : {}),
+        ...(playCount !== null ? { play_count: playCount } : {}),
+        ...(createTime !== null ? { create_time: createTime } : {}),
+        ...(tagInfo ? { tag_info: tagInfo } : {}),
+        ...(vertical !== null ? { vertical } : {}),
         source: 'app',
     };
 }

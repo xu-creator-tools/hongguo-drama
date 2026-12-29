@@ -64,6 +64,14 @@ async function fetchAppSocialStats(seriesId, vid = '', loader = fetchAppEpisodeL
     cover: typeof detail.cover === 'string' ? detail.cover : '',
     like_count: seriesLike && seriesLike > 0 ? seriesLike : epLike,
     episode_like_count: vid ? epLike : null,
+    ...(detail.record_number ? { record_number: detail.record_number } : {}),
+    ...(Array.isArray(detail.celebrities) && detail.celebrities.length ? { celebrities: detail.celebrities } : {}),
+    ...(detail.copyright ? { copyright: detail.copyright } : {}),
+    ...(detail.duration ? { duration: detail.duration } : {}),
+    ...(detail.play_count != null ? { play_count: detail.play_count } : {}),
+    ...(detail.create_time ? { create_time: detail.create_time } : {}),
+    ...(detail.tag_info ? { tag_info: detail.tag_info } : {}),
+    ...(typeof detail.vertical === 'boolean' ? { vertical: detail.vertical } : {}),
   };
 }
 
@@ -85,6 +93,50 @@ function reviews(value, max = 50) {
     }) };
 }
 
+function normalizePublicCelebrities(detail) {
+  const rawList = detail?.celebrities ?? detail?.actors;
+  const result = [];
+  const seen = new Set();
+  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (Array.isArray(rawList)) {
+    for (const entry of rawList) {
+      if (!entry || typeof entry !== 'object') continue;
+      const nickname = clean(entry.nickname ?? entry.name ?? entry.actor_name);
+      if (!nickname) continue;
+      const celebrityId = typeof entry.celebrity_id === 'number' && !Number.isSafeInteger(entry.celebrity_id)
+        ? ''
+        : String(entry.celebrity_id ?? entry.id ?? entry.actor_id ?? '').trim();
+      const key = celebrityId || nickname;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        celebrity_id: celebrityId,
+        nickname,
+        role_name: clean(entry.role_name ?? entry.role ?? entry.character_name),
+        sub_title: clean(entry.sub_title ?? entry.subtitle ?? entry.title),
+      });
+    }
+  }
+  if (!result.length && typeof detail?.actor === 'string' && detail.actor.trim()) {
+    const actors = detail.actor.split(/[,，、/]+/).map(clean).filter(Boolean);
+    const roles = typeof detail?.role === 'string'
+      ? detail.role.split(/[,，、/]+/).map(clean).filter(Boolean)
+      : [];
+    for (let i = 0; i < actors.length; i += 1) {
+      const nickname = actors[i];
+      if (seen.has(nickname)) continue;
+      seen.add(nickname);
+      result.push({
+        celebrity_id: '',
+        nickname,
+        role_name: roles[i] || (actors.length === 1 ? clean(detail.role) : ''),
+        sub_title: '',
+      });
+    }
+  }
+  return result;
+}
+
 function parsePublicDetails(html, seriesId, vid = '', options = {}) {
   const router = readRouterData(html);
   const data = Object.values(router.loaderData || {}).find(value => value?.seriesDetail && value.isSuccess !== false);
@@ -92,8 +144,12 @@ function parsePublicDetails(html, seriesId, vid = '', options = {}) {
   if (String(data.seriesDetail.series_id) !== seriesId) throw new Error('来源页面剧集不匹配');
   if (vid && String(data.vid) !== vid) throw new Error('来源页面分集不匹配');
   const social = data.seriesSocialInfo || {};
+  const recordNumber = String(data.seriesDetail.record_info?.record_number ?? data.seriesDetail.record_number ?? '').trim();
+  const celebrities = normalizePublicCelebrities(data.seriesDetail);
   return { success: true, series_id: seriesId, episode_id: vid || null,
     ...publicMetadata(data.seriesDetail),
+    ...(recordNumber ? { record_number: recordNumber } : {}),
+    ...(celebrities.length ? { celebrities } : {}),
     description: typeof data.seriesDetail.series_intro === 'string' ? data.seriesDetail.series_intro : '',
     cover: normalizeCoverUrl(data.seriesDetail.series_cover),
     rating: count(social.rating), rating_count: count(social.rating_count),
@@ -280,6 +336,15 @@ async function fetchPublicDetails(seriesId, vid = '', options = {}) {
             ...appData,
             description: appData.description || detailMeta?.description || appStats?.description || '',
             cover: appData.cover || detailMeta?.cover || appStats?.cover || '',
+            published_at: appData.published_at ?? detailMeta?.published_at ?? null,
+            ...((detailMeta?.record_number || appStats?.record_number) ? { record_number: detailMeta?.record_number || appStats?.record_number } : {}),
+            ...((detailMeta?.celebrities?.length || appStats?.celebrities?.length) ? { celebrities: detailMeta?.celebrities?.length ? detailMeta.celebrities : appStats.celebrities } : {}),
+            ...(appStats?.copyright ? { copyright: appStats.copyright } : {}),
+            ...(appStats?.duration ? { duration: appStats.duration } : {}),
+            ...(appStats?.play_count != null ? { play_count: appStats.play_count } : {}),
+            ...(appStats?.create_time ? { create_time: appStats.create_time } : {}),
+            ...(appStats?.tag_info ? { tag_info: appStats.tag_info } : {}),
+            ...(typeof appStats?.vertical === 'boolean' ? { vertical: appStats.vertical } : {}),
             rating: appData.rating ?? detailMeta?.rating ?? null,
             rating_count: appData.rating_count ?? detailMeta?.rating_count ?? null,
             like_count: appData.like_count ?? detailMeta?.like_count ?? appStats?.like_count ?? null,

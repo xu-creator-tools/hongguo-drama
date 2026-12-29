@@ -421,10 +421,22 @@ function parseEpisodeListHtml(html, seriesId) {
     web_available: webAccessibleEpisodes === null ? null : i < webAccessibleEpisodes,
   }));
 
+  const { publicMetadata } = require('./catalog');
+  const { normalizeCelebrities } = require('./hongguo-app-search');
+  const recordNumber = String(detail.record_info?.record_number ?? detail.record_number ?? '').trim();
+  const celebrities = normalizeCelebrities(detail.celebrities ?? detail.actors, detail.actor, detail.role);
+  const copyright = String(detail.copyright ?? '').trim();
+  const pubMeta = publicMetadata(detail);
+
   return {
     series_id: String(seriesId),
     series_title: seriesTitle,
     cover: normalizeCoverUrl(cover) || (episodes[0] && episodes[0].cover) || '',
+    ...(typeof detail.series_intro === 'string' && detail.series_intro.trim() ? { description: detail.series_intro.trim() } : {}),
+    ...(pubMeta.published_at ? { published_at: pubMeta.published_at } : {}),
+    ...(recordNumber ? { record_number: recordNumber } : {}),
+    ...(copyright ? { copyright } : {}),
+    ...(celebrities.length ? { celebrities } : {}),
     total: episodes.length,
     episode_count: episodeCount,
     complete: episodeCount == null || episodes.length >= episodeCount,
@@ -836,10 +848,22 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
   if (vl.some(item => item?.series_id && String(item.series_id) !== sid)) {
     throw new Error("备用接口返回了其他剧集的分集");
   }
+  const nonNegInt = value => {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+    const num = Number(value);
+    return Number.isFinite(num) && num >= 0 ? Math.floor(num) : null;
+  };
+  const posInt = value => {
+    const num = nonNegInt(value);
+    return num !== null && num > 0 ? num : null;
+  };
   const eps = vl.map((item, index) => {
     const vid = String(item.vid);
     if (!/^\d{1,30}$/.test(vid)) throw new Error("备用接口分集编号无效");
     const vidIndex = Number(item.vid_index);
+    const epLike = nonNegInt(item.digged_count ?? item.digg_count ?? item.like_count);
+    const epComment = nonNegInt(item.comment_count);
+    const epDuration = posInt(item.duration);
     return {
       vid,
       vid_index: Number.isSafeInteger(vidIndex) && vidIndex > 0 ? vidIndex : index + 1,
@@ -847,6 +871,10 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
       series_id: String(item.series_id || sid),
       series_title: vd.series_title || '',
       cover: normalizeCoverUrl(vd.series_cover || vd.cover_url || item.cover_url),
+      ...(epDuration !== null ? { duration: epDuration } : {}),
+      ...(typeof item.vertical === 'boolean' ? { vertical: item.vertical } : {}),
+      ...(epLike !== null ? { like_count: epLike } : {}),
+      ...(epComment !== null ? { comment_count: epComment } : {}),
     };
   });
   if (!eps.length) throw new Error('备用接口分集列表为空');
@@ -855,10 +883,30 @@ async function fetchEpisodeListFresh(seriesId, { deadline = 0, content_type } = 
     throw new Error('备用接口分集编号重复');
   }
   eps.sort((a, b) => a.vid_index - b.vid_index);
+  const { normalizeCelebrities, normalizeTagInfo } = require('./hongguo-app-search');
+  const recordNumber = String(vd.record_info?.record_number ?? vd.record_number ?? '').trim();
+  const copyright = String(vd.copyright ?? '').trim();
+  const celebrities = normalizeCelebrities(vd.celebrities, vd.actor, vd.role);
+  const duration = posInt(vd.duration);
+  const playCount = nonNegInt(vd.series_play_cnt ?? vd.play_cnt ?? vd.play_count);
+  const createTime = posInt(vd.create_time);
+  const tagInfo = normalizeTagInfo(vd.video_tag_info ?? vd.tag_info);
+  const vertical = typeof vl[0]?.vertical === 'boolean'
+    ? vl[0].vertical
+    : (typeof vd.vertical === 'boolean' ? vd.vertical : null);
   return {
     series_id: String(sid),
     series_title: vd.series_title || '未命名短剧',
     cover: normalizeCoverUrl(vd.series_cover || vd.cover_url) || (eps[0] && eps[0].cover) || '',
+    ...(typeof vd.series_intro === 'string' && vd.series_intro.trim() ? { description: vd.series_intro.trim() } : {}),
+    ...(recordNumber ? { record_number: recordNumber } : {}),
+    ...(copyright ? { copyright } : {}),
+    ...(celebrities.length ? { celebrities } : {}),
+    ...(duration !== null ? { duration } : {}),
+    ...(playCount !== null ? { play_count: playCount } : {}),
+    ...(createTime !== null ? { create_time: createTime } : {}),
+    ...(tagInfo ? { tag_info: tagInfo } : {}),
+    ...(vertical !== null ? { vertical } : {}),
     total: eps.length,
     episodes: eps,
   };

@@ -683,10 +683,29 @@ function saveSeriesRegistry() {
  * 登记/更新一部短剧。data 需含 series_id 与 episodes。
  * 已有的不覆盖 episodes（避免接口异常时把好数据冲掉），仅补全标题与封面。
  */
+function pickSeriesMetaFields(source) {
+  if (!source || typeof source !== 'object') return {};
+  const out = {};
+  const keys = [
+    'tags', 'category', 'copyright', 'producer', 'studio', 'celebrities',
+    'play_count', 'favorite_count', 'duration', 'published_at', 'create_time',
+    'record_number', 'description', 'cover',
+  ];
+  for (const key of keys) {
+    const value = source[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && !value.trim()) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    out[key] = key === 'cover' ? normalizeCoverUrl(value) : value;
+  }
+  return out;
+}
+
 function upsertSeriesRegistry(data) {
   if (!data || !data.series_id || !Array.isArray(data.episodes) || data.episodes.length === 0) return;
   const sid = String(data.series_id);
   const idx = seriesRegistry.findIndex((s) => String(s.series_id) === sid);
+  const metaPatch = pickSeriesMetaFields(data);
   const entry = {
     series_id: sid,
     series_title: data.series_title || '未命名短剧',
@@ -702,7 +721,9 @@ function upsertSeriesRegistry(data) {
       content_type: e.content_type || data.content_type || '',
       web_available: e.web_available ?? null,
       locked: e.locked === true,
+      ...(Number(e.duration) > 0 ? { duration: Number(e.duration) } : {}),
     })),
+    ...metaPatch,
     updatedAt: Date.now(),
     dismissed: false, // 用户主动移除过；再次登记时自动恢复显示
     forgotten: false,
@@ -5888,7 +5909,7 @@ ipcMain.handle('decode-capability', async () => ({
  * 把若干集加入下载队列（批量下载与播放器「下载本集」共用）。
  * 返回新建的任务数。
  */
-async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality, nasDestination }) {
+async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality, nasDestination, seriesMeta }) {
   if (!Array.isArray(episodes) || episodes.length === 0) return 0;
   const settings = getCurrentSettings();
   const publicEpisodeLimit = typeof seriesRegistry === 'undefined' ? null
@@ -5948,8 +5969,13 @@ async function enqueueEpisodes({ seriesId, seriesTitle, episodes, cover, quality
   if (!nasDestination && settings.download_metadata === true) {
     try {
       const entry = seriesRegistry.find(item => String(item.series_id) === String(seriesId));
-      const result = await prepareNasExport({ root: downloadDir, folderName: cleanSeriesTitle,
-        series: entry || { series_id: seriesId, series_title: seriesTitle, cover: cover || episodes[0]?.cover || '' } });
+      const mergedSeries = {
+        ...(entry || { series_id: seriesId, series_title: seriesTitle, cover: cover || episodes[0]?.cover || '' }),
+        ...pickSeriesMetaFields(seriesMeta),
+        series_id: String(seriesId),
+        series_title: seriesTitle || entry?.series_title || '未命名短剧',
+      };
+      const result = await prepareNasExport({ root: downloadDir, folderName: cleanSeriesTitle, series: mergedSeries });
       metadataWarning = result.warnings.join('；');
     } catch (_) { metadataWarning = '整剧封面或简介未能保存，视频下载不受影响；检查目录后可重新提交补齐'; }
   }
@@ -6389,11 +6415,11 @@ ipcMain.handle('download-series-to-nas', async (_event, seriesId, quality, optio
 
 ipcMain.handle('hongguo-download-batch', async (event, payload) => {
   try {
-    const { seriesId, seriesTitle, episodes, quality, export: exportKinds } = payload || {};
+    const { seriesId, seriesTitle, episodes, quality, export: exportKinds, seriesMeta } = payload || {};
     if (!Array.isArray(episodes) || episodes.length === 0) {
       return { success: false, error: '未选择集数' };
     }
-    const count = await enqueueEpisodes({ seriesId, seriesTitle, episodes, quality });
+    const count = await enqueueEpisodes({ seriesId, seriesTitle, episodes, quality, seriesMeta });
     const { exportRequested, requestId } = scheduleSeriesTextExport({
       seriesId,
       seriesTitle,

@@ -80,3 +80,76 @@
 .browse-drawer-desc { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
 .badge-preview { font-size: 11px; line-height: 1.5; color: #9a5b13; background: #fff4e5; border: 1px solid #f0cfa0; border-radius: 5px; padding: 1px 6px; white-space: nowrap; font-weight: 600; }
 [data-theme="dark"] .badge-preview { color: #f6c278; background: #3b2d18; border-color: #6b4e24; }
+
+/* 剧集元数据块（核心样式已统一到 index.css，此处保留抽屉与选集网格布局） */
+.browse-drawer-meta .series-meta-block { margin-top: 8px; }
+
+/* 选集网格点赞评论开关与分集指标 */
+.browse-eps-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-bottom: -10px; }
+.browse-eps-social-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; }
+.browse-eps-social-toggle input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.browse-eps-with-social { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
+.browse-eps-with-social .ep-chip { flex-direction: column; height: auto; min-height: 50px; padding: 6px 4px; gap: 3px; }
+.ep-social-stats { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; font-size: 10px; line-height: 1.25; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+/* 发现卡片角标 */
+.browse-tag-badge { position: absolute; top: 9px; left: 9px; padding: 2px 7px; border-radius: 5px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 600; z-index: 2; max-width: calc(100% - 18px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browse-orient-badge { position: absolute; right: 9px; bottom: 9px; padding: 2px 6px; border-radius: 4px; background: rgba(20, 20, 20, 0.72); color: #fff; font-size: 10px; font-weight: 500; z-index: 2; }
+.card-copyright { margin-top: 4px; font-size: 11.5px; font-weight: 600; color: #d9483b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-theme="dark"] .card-copyright { color: #ff7875; }
+.card-publish-time { margin-top: 2px; font-size: 11.5px; color: #7c3aed; font-variant-numeric: tabular-nums; }
+[data-theme="dark"] .card-publish-time { color: #c084fc; }
+@media (max-width: 600px) {
+  .browse-drawer-info { flex-direction: column; gap: 12px; }
+  .browse-eps-with-social { grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); }
+}
+
+/* 发现短剧桌面宽屏双栏工作台 */
+@media (min-width: 960px) {
+  .browse-container.is-split-workbench {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .browse-container.is-split-workbench .browse-top-compact {
+    flex-shrink: 0;
+  }
+  .browse-container.is-split-workbench .browse-header {
+    margin-bottom: 10px;
+    gap: 12px;
+  }
+  .browse-container.is-split-workbench .browse-title h2 {
+    font-size: 21px;
+  }
+  .browse-container.is-split-workbench .browse-cats {
+    margin-bottom: 8px;
+    gap: 18px;
+  }
+  .browse-container.is-split-workbench .browse-cat {
+    padding: 0 2px 7px;
+    font-size: 13px;
+  }
+  .browse-container.is-split-workbench .browse-genres {
+    margin-bottom: 8px;
+    gap: 4px;
+  }
+  .browse-container.is-split-workbench .genre-chip {
+    padding: 3px 9px;
+  }
+  .browse-container.is-split-workbench .browse-source-note {
+    margin: 0 0 8px;
+  }
+  .browse-container.is-split-workbench .browse-completion-filter {
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+  .browse-container.is-split-workbench .browse-completion-filter select {
+    height: 30px;
+    padding-block: 2px;
+  }
+  .browse-container.is-split-workbench .browse-loading {
+    padding: 8px 0;
+  }
+}

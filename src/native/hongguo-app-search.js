@@ -153,6 +153,79 @@ function tagsFromVideo(video) {
   return tags;
 }
 
+function normalizePositiveInt(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : null;
+}
+
+function normalizeNonNegativeInt(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : null;
+}
+
+function normalizeTagInfo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = cleanTitle(raw.text || '');
+  if (!text) return null;
+  const bgColor = typeof raw.bg_color === 'string' ? raw.bg_color.trim() : '';
+  return {
+    text,
+    ...(bgColor ? { bg_color: bgColor } : {}),
+  };
+}
+
+function normalizeRecTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const tags = [];
+  for (const entry of raw) {
+    const text = cleanTitle(typeof entry === 'string' ? entry : entry?.text || entry?.name || entry?.tag_name || '');
+    if (text && !tags.includes(text)) tags.push(text);
+  }
+  return tags;
+}
+
+function normalizeCelebrities(rawList, fallbackActor = '', fallbackRole = '') {
+  const result = [];
+  const seen = new Set();
+  if (Array.isArray(rawList)) {
+    for (const entry of rawList) {
+      if (!entry || typeof entry !== 'object') continue;
+      const nickname = cleanTitle(entry.nickname ?? entry.name ?? entry.actor_name ?? '');
+      if (!nickname) continue;
+      const celebrityId = safeIdString(entry.celebrity_id ?? entry.id ?? entry.actor_id ?? '').trim();
+      const key = celebrityId || nickname;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        celebrity_id: celebrityId,
+        nickname,
+        role_name: cleanTitle(entry.role_name ?? entry.role ?? entry.character_name ?? ''),
+        sub_title: cleanTitle(entry.sub_title ?? entry.subtitle ?? entry.title ?? ''),
+      });
+    }
+  }
+  if (!result.length && typeof fallbackActor === 'string' && fallbackActor.trim()) {
+    const actors = fallbackActor.split(/[,，、/]+/).map(s => cleanTitle(s)).filter(Boolean);
+    const roles = typeof fallbackRole === 'string'
+      ? fallbackRole.split(/[,，、/]+/).map(s => cleanTitle(s)).filter(Boolean)
+      : [];
+    for (let i = 0; i < actors.length; i += 1) {
+      const nickname = actors[i];
+      if (seen.has(nickname)) continue;
+      seen.add(nickname);
+      result.push({
+        celebrity_id: '',
+        nickname,
+        role_name: roles[i] || (actors.length === 1 ? cleanTitle(fallbackRole) : ''),
+        sub_title: '',
+      });
+    }
+  }
+  return result;
+}
+
 function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {}) {
   const contentType = String(video.content_type ?? 1004);
   const album = contentType === '1003' ? video.album_info || {} : {};
@@ -171,6 +244,14 @@ function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {})
   const rating = cellScope ? ratingOf(album, video, detail, cellScope) : ratingOf(album, video, detail);
   const heat = cellScope ? heatOf(album, video, detail, cellScope) : heatOf(album, video, detail);
   const tags = tagsFromVideo(video);
+  const recordNumber = cleanTitle(detail.record_info?.record_number ?? video.record_info?.record_number ?? detail.record_number ?? '');
+  const copyright = cleanTitle(video.copyright ?? detail.copyright ?? '');
+  const celebrities = normalizeCelebrities(video.celebrities ?? detail.celebrities, detail.actor ?? video.actor, detail.role ?? video.role);
+  const duration = normalizePositiveInt(video.duration ?? detail.duration);
+  const vertical = typeof video.vertical === 'boolean' ? video.vertical : (typeof detail.vertical === 'boolean' ? detail.vertical : null);
+  const playCount = normalizeNonNegativeInt(video.play_cnt ?? detail.series_play_cnt ?? video.series_play_cnt ?? video.play_count);
+  const tagInfo = normalizeTagInfo(video.tag_info ?? detail.video_tag_info);
+  const recTags = normalizeRecTags(video.rec_tags);
   return {
     series_id: seriesId,
     series_title: title,
@@ -180,6 +261,14 @@ function toSearchItem(video, cell = {}, extra = {}, { sharedCell = false } = {})
     description: cleanTitle(album.intro || video?.series_intro || video?.video_desc || detail.series_intro || cellScope?.series_intro || ''),
     ...(rating !== null ? { rating } : {}),
     ...(heat ? { heat } : {}),
+    ...(recordNumber ? { record_number: recordNumber } : {}),
+    ...(copyright ? { copyright } : {}),
+    ...(celebrities.length ? { celebrities } : {}),
+    ...(duration !== null ? { duration } : {}),
+    vertical,
+    ...(playCount !== null ? { play_count: playCount } : {}),
+    ...(tagInfo ? { tag_info: tagInfo } : {}),
+    ...(recTags.length ? { rec_tags: recTags } : {}),
     content_type: contentType,
     source: 'hongguo',
     url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,
@@ -436,4 +525,4 @@ async function searchApp(keyword, { page = 1, cursor = null, deadline = 0, reque
   return parseSearchPayload(payload, { page: pg });
 }
 
-module.exports = { searchApp, fetchSeriesSeasons, resetSeriesSeasonsState, parseSearchPayload, cleanTitle, appCover, DEFAULT_TIMEOUT_MS };
+module.exports = { searchApp, fetchSeriesSeasons, resetSeriesSeasonsState, parseSearchPayload, cleanTitle, appCover, normalizeCelebrities, normalizeTagInfo, normalizeRecTags, DEFAULT_TIMEOUT_MS };

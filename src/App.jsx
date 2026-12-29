@@ -140,6 +140,7 @@ export default function App({ platformPages = {} }) {
   });
   const [appInfo, setAppInfo] = useState(null); // { version, brand, appName }
   const [playerMounted, setPlayerMounted] = useState(false);
+  const [searchRequest, setSearchRequest] = useState(null);
   const floatingPlayer = useRef(false);
   const setFloatingPlayer = useCallback(value => { floatingPlayer.current = value; }, []);
   const [playerTarget, setPlayerTarget] = useState(null); // 浏览页点播 -> 播放页选中
@@ -263,6 +264,20 @@ export default function App({ platformPages = {} }) {
     });
   }, []);
 
+  // 点击演员或制作公司触发全局搜索：切到搜索页并自动发起搜索
+  useEffect(() => {
+    if (typeof window.addEventListener !== 'function') return undefined;
+    const onSearchTerm = (event) => {
+      const term = String(event?.detail?.term || '').trim();
+      if (!term) return;
+      event.preventDefault?.();
+      setSearchRequest({ term, ts: Date.now() });
+      navigate('download');
+    };
+    window.addEventListener('hongguo-search-term', onSearchTerm);
+    return () => window.removeEventListener?.('hongguo-search-term', onSearchTerm);
+  }, []);
+
   const navigate = (nextPage) => {
     if (pureWatchMode && isPureWatchHiddenPage(nextPage)) {
       nextPage = resolveInitialPage(getEffectiveHiddenSidebarItems(hiddenSidebarItems, true));
@@ -350,7 +365,7 @@ export default function App({ platformPages = {} }) {
         return <SettingsPage active={page === id} preview={appInfo?.preview} appInfo={appInfo} wakeRegionFocus={wakeRegionFocus} playbackSettingsFocus={playbackSettingsFocus} />;
       case 'download':
       default:
-        return <HongguoDownload active={page === id} onNavigate={navigate} />;
+        return <HongguoDownload active={page === id} onNavigate={navigate} externalSearch={searchRequest} />;
     }
   };
 

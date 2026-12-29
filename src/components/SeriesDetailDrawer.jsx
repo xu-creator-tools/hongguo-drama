@@ -6,6 +6,8 @@ import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { Film, RefreshCw, Download, Play, Check, X } from './icons';
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
 import SeriesQuickActions from './SeriesQuickActions';
+import SeriesMetaBlock from './SeriesMetaBlock';
+import { formatMetricCount, mergeSeriesMetadata, pickDownloadSeriesMeta } from './metadataFormat.mjs';
 import './Browse.css';
 
 function formatScheduleText(detail) {
@@ -39,6 +41,7 @@ export default function SeriesDetailDrawer({
   const [rangeError, setRangeError] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(new Set());
   const [selectingDownloads, setSelectingDownloads] = useState(false);
+  const [showEpisodeSocial, setShowEpisodeSocial] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
   const requestIdRef = useRef(0);
@@ -82,10 +85,34 @@ export default function SeriesDetailDrawer({
     setActionNotice('');
 
     (async () => {
+      const isHongguoSeries = /^\d{6,30}$/.test(seriesId) && (!series.source || series.source === 'hongguo');
+      const publicPromise = isHongguoSeries && typeof window.electronAPI?.getPublicDetails === 'function'
+        ? window.electronAPI.getPublicDetails(seriesId).catch(() => null)
+        : null;
+      const mergePublicIntoDetail = (pub) => {
+        if (!pub?.success || request !== requestIdRef.current) return;
+        const patch = {
+          ...(pub.favorite_count != null ? { favorite_count: pub.favorite_count } : {}),
+          ...(pub.published_at ? { published_at: pub.published_at } : {}),
+          ...(pub.record_number ? { record_number: pub.record_number } : {}),
+          ...(Array.isArray(pub.celebrities) && pub.celebrities.length ? { celebrities: pub.celebrities } : {}),
+          ...(pub.like_count != null ? { like_count: pub.like_count } : {}),
+          ...(pub.rating != null ? { rating: pub.rating } : {}),
+          ...(pub.copyright ? { copyright: pub.copyright } : {}),
+          ...(pub.duration ? { duration: pub.duration } : {}),
+          ...(pub.play_count != null ? { play_count: pub.play_count } : {}),
+          ...(pub.tag_info ? { tag_info: pub.tag_info } : {}),
+          ...(typeof pub.vertical === 'boolean' ? { vertical: pub.vertical } : {}),
+          ...(pub.description ? { description: pub.description } : {}),
+        };
+        if (Object.keys(patch).length) {
+          setDetail((prev) => (prev && String(prev.series_id) === seriesId ? mergeSeriesMetadata(prev, patch) : prev));
+        }
+      };
       try {
         if (isMarkedUpcoming) {
           if (request !== requestIdRef.current) return;
-          setDetail({
+          setDetail(mergeSeriesMetadata(series, {
             series_id: seriesId,
             series_title: fallbackTitle,
             cover: fallbackCover,
@@ -96,14 +123,15 @@ export default function SeriesDetailDrawer({
             upcoming: true,
             schedule_text: series.schedule_text || series.note || '',
             schedule_publish_time: series.schedule_publish_time || series.publishAt || 0,
-          });
+          }));
           setLoading(false);
+          if (publicPromise) publicPromise.then(mergePublicIntoDetail);
           return;
         }
         const res = await window.electronAPI.searchResolve(seriesId, { contentType: series.content_type });
         if (request !== requestIdRef.current) return;
         if (!res?.success || !res.data) {
-          setDetail({
+          setDetail(mergeSeriesMetadata(series, {
             series_id: seriesId,
             series_title: fallbackTitle,
             cover: fallbackCover,
@@ -114,8 +142,9 @@ export default function SeriesDetailDrawer({
             upcoming: true,
             schedule_text: series.schedule_text || series.note || '',
             schedule_publish_time: series.schedule_publish_time || series.publishAt || 0,
-          });
+          }));
           setLoadError(res?.error || '');
+          if (publicPromise) publicPromise.then(mergePublicIntoDetail);
           return;
         }
         const data = res.data;
@@ -133,8 +162,7 @@ export default function SeriesDetailDrawer({
           fileUrl: statusMap[ep.vid_index] ? statusMap[ep.vid_index].fileUrl : null,
         }));
         const total = Number(data.total) || episodes.length;
-        setDetail({
-          ...data,
+        setDetail(mergeSeriesMetadata(series, data, {
           series_id: seriesId,
           series_title: data.series_title || fallbackTitle,
           cover: data.cover || fallbackCover,
@@ -144,11 +172,12 @@ export default function SeriesDetailDrawer({
           total,
           completedCount: episodes.filter(e => e.status === 'completed').length,
           upcoming: total === 0 || episodes.length === 0,
-        });
+        }));
         setSelectedIdx(new Set(episodes.filter(e => e.status !== 'completed' && !e.locked && !e.account_locked).map(e => e.vid_index)));
+        if (publicPromise) publicPromise.then(mergePublicIntoDetail);
       } catch (error) {
         if (request !== requestIdRef.current) return;
-        setDetail({
+        setDetail(mergeSeriesMetadata(series, {
           series_id: seriesId,
           series_title: fallbackTitle,
           cover: fallbackCover,
@@ -157,8 +186,9 @@ export default function SeriesDetailDrawer({
           completedCount: 0,
           episodes: [],
           upcoming: true,
-        });
+        }));
         setLoadError(error?.message || '拉取剧集详情失败');
+        if (publicPromise) publicPromise.then(mergePublicIntoDetail);
       } finally {
         if (request === requestIdRef.current) setLoading(false);
       }
@@ -227,6 +257,7 @@ export default function SeriesDetailDrawer({
         seriesId: detail.series_id,
         seriesTitle: detail.series_title,
         episodes: picked,
+        seriesMeta: pickDownloadSeriesMeta(detail),
       });
       if (res?.success) {
         onToast?.(`已加入下载队列：${res.count ?? picked.length} 集`, 'success');
@@ -294,6 +325,16 @@ export default function SeriesDetailDrawer({
                       ? <> · {t("待上线预告")}{scheduleText ? ` · ${scheduleText}` : ''}</>
                       : <>{t(" · 共 ")}{t(detail.total)}{t(" 集 · 已下载 ")}<b>{t(detail.completedCount)}</b>{t(" 集")}</>}
                   </div>
+                  <SeriesMetaBlock
+                    detail={detail}
+                    onSearchTerm={(term) => {
+                      handleClose();
+                      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                        window.dispatchEvent(new CustomEvent('hongguo-search-term', { detail: { term }, cancelable: true }));
+                      }
+                    }}
+                    onFeedback={handleActionFeedback}
+                  />
                   <SeriesQuickActions
                     seriesId={detail.series_id}
                     title={detail.series_title}
@@ -354,23 +395,41 @@ export default function SeriesDetailDrawer({
               )}
 
               {!isUpcoming && (
-                <div className="browse-eps">
-                  {detail.episodes.map((ep) => (
-                    <button
-                      disabled={ep.locked === true}
-                      aria-pressed={(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index)}
-                      key={ep.vid_index}
-                      className={`ep-chip ep-${ep.status} ${(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index) ? 'ep-picked' : ''}`}
-                      onClick={() => (mobile && !selectingDownloads ? playNow(ep.vid_index) : toggleIdx(ep.vid_index))}
-                      title={ep.locked ? t('需在来源平台解锁') : ep.title || t(`第 ${ep.vid_index} 集`)}
-                    >
-                      <span className="ep-num">{t(ep.vid_index)}</span>
-                      {ep.locked && <span className="ep-lock-label">{t("锁定")}</span>}
-                      {ep.status === 'completed' && <Check size={11} className="ep-badge" />}
-                      {(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index) && <span className="ep-pick-dot" />}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="browse-eps-toolbar">
+                    <label className="browse-eps-social-toggle">
+                      <input
+                        type="checkbox"
+                        checked={showEpisodeSocial}
+                        onChange={(e) => setShowEpisodeSocial(e.target.checked)}
+                      />
+                      <span>{t("显示点赞评论")}</span>
+                    </label>
+                  </div>
+                  <div className={`browse-eps ${showEpisodeSocial ? 'browse-eps-with-social' : ''}`}>
+                    {detail.episodes.map((ep) => (
+                      <button
+                        disabled={ep.locked === true}
+                        aria-pressed={(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index)}
+                        key={ep.vid_index}
+                        className={`ep-chip ep-${ep.status} ${(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index) ? 'ep-picked' : ''}`}
+                        onClick={() => (mobile && !selectingDownloads ? playNow(ep.vid_index) : toggleIdx(ep.vid_index))}
+                        title={ep.locked ? t('需在来源平台解锁') : ep.title || t(`第 ${ep.vid_index} 集`)}
+                      >
+                        <span className="ep-num">{t(ep.vid_index)}</span>
+                        {showEpisodeSocial && (ep.like_count != null || ep.comment_count != null) && (
+                          <span className="ep-social-stats">
+                            {ep.like_count != null && <span title={t("点赞数")}>♥{formatMetricCount(ep.like_count)}</span>}
+                            {ep.comment_count != null && <span title={t("评论数")}>💬{formatMetricCount(ep.comment_count)}</span>}
+                          </span>
+                        )}
+                        {ep.locked && <span className="ep-lock-label">{t("锁定")}</span>}
+                        {ep.status === 'completed' && <Check size={11} className="ep-badge" />}
+                        {(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index) && <span className="ep-pick-dot" />}
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
 

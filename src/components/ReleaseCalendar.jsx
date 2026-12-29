@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { publicDateKey, readLocalLibrary, removeLocalSeries, saveLocalSeries, subscribeLocalLibrary } from '../localLibrary';
 import OfficialFavorites from './OfficialFavorites';
 import SeriesDetailDrawer from './SeriesDetailDrawer';
+import SeriesCardMeta from './SeriesCardMeta';
 import './ReleaseCalendar.css';
 
 export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, opening = '', active = true, embedded = false }) {
@@ -84,7 +85,11 @@ export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, open
 
   const row = item => <li key={item.id} className="release-row">
     <div className="release-poster" aria-hidden="true"><span>{t("暂无海报")}</span>{item.cover && <img key={item.cover} src={item.cover} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = 'none'; }} />}</div>
-    <div className="release-title"><strong>{item.title}</strong><span>{t(item.date ? `首次公开 ${item.date}` : '暂无首次公开时间')}</span></div>
+    <div className="release-title">
+      <strong>{item.title}</strong>
+      <SeriesCardMeta item={item} />
+      {!item.published_at && <span>{t(item.date ? `首次公开 ${item.date}` : '暂无首次公开时间')}</span>}
+    </div>
     <div className="release-row-actions">
       {/^\d{6,30}$/.test(String(item.id)) && window.electronAPI?.setSeriesReservation && (
         <button type="button" className="btn btn-sm btn-outline" disabled={reserveBusyId === String(item.id)} aria-pressed={reservedIds.has(String(item.id))}
@@ -93,7 +98,7 @@ export default function ReleaseCalendar({ onPlay, onNavigate, onOpenDetail, open
       <button type="button" className="btn btn-sm btn-outline" aria-label={t(`${item.favorite ? '取消收藏' : '收藏'}《${item.title}》`)} aria-pressed={item.favorite} onClick={() => setLibrary(saveLocalSeries({ id: item.id, title: item.title, favorite: !item.favorite }))}>{t(item.favorite ? '已收藏' : '收藏')}</button>
       <button type="button" className="btn btn-sm btn-outline" aria-label={t(`移除《${item.title}》`)} title={t("仅移除本机收藏与日历记录，不删除视频文件")} onClick={() => setLibrary(removeLocalSeries(item.id))}>{t("移除")}</button>
       <button type="button" className="btn btn-sm" disabled={!onPlay || !!opening || !active} aria-label={t(`播放《${item.title}》`)} onClick={() => onPlay?.({ seriesId: item.id, title: item.title })}>{t(opening === item.id ? '打开中…' : '播放')}</button>
-      <button type="button" className="btn btn-sm btn-outline" disabled={!active} aria-label={t(`查看《${item.title}》详情`)} onClick={() => openDetail({ series_id: item.id, series_title: item.title, cover: item.cover || '' })}>{t("详情")}</button>
+      <button type="button" className="btn btn-sm btn-outline" disabled={!active} aria-label={t(`查看《${item.title}》详情`)} onClick={() => openDetail({ ...item, series_id: item.id, series_title: item.title, cover: item.cover || '' })}>{t("详情")}</button>
     </div>
   </li>;
 

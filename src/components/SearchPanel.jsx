@@ -8,6 +8,12 @@ import { readSearchHistory, saveSearchTerm, removeSearchTerm, clearSearchHistory
 import useMediaSources from './useMediaSources';
 import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { rankSearchResults, formatSearchRating, formatSearchHeat } from './searchRanking.mjs';
+import {
+  formatOrientationLabel,
+  mergeSeriesMetadata,
+  safeBadgeColor,
+} from './metadataFormat.mjs';
+import SeriesCardMeta from './SeriesCardMeta';
 
 const SEARCH_SAFETY_TIMEOUT_MS = 25000;
 
@@ -15,12 +21,13 @@ const SEARCH_SAFETY_TIMEOUT_MS = 25000;
  * SearchPanel —— 按所选来源搜索短剧
  * 拿到 series_id 后交给父组件走既有的「拉全集 + 选集下载」流程。
  */
-function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = true }) {
+function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = true, externalSearch = null, splitMode = false, renderDetailPane = null }) {
   useLanguage();
   const [source, setSource] = useState('all');
   const { sources: mediaSources, revision: sourceRevision, loading: sourcesLoading, error: sourcesError } = useMediaSources();
   const requestVersion = useRef(0);
   const pendingSearch = useRef(null);
+  const lastExternalSearchTs = useRef(0);
   useEffect(() => () => { requestVersion.current++; metricsVersion.current++; cancelMore(); }, []);
   const [keyword, setKeyword] = useState('');
   const [history, setHistory] = useState(readSearchHistory);
@@ -54,6 +61,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   const [moreError, setMoreError] = useState('');
   const moreRequest = useRef(null);
   const [pickingId, setPickingId] = useState('');
+  const [selectedItem, setSelectedItem] = useState(null);
   const [metricsById, setMetricsById] = useState({});
   const metricsVersion = useRef(0);
   const metricsAttempted = useRef(new Set());
@@ -113,8 +121,19 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
   }, [active, results]);
 
   useEffect(() => {
+    if (!splitMode) return;
+    if (!results || results.length === 0) return;
+    setSelectedItem((prev) => {
+      if (prev && results.some((item) => String(item.series_id) === String(prev.series_id))) {
+        return prev;
+      }
+      return results[0];
+    });
+  }, [splitMode, results]);
+
+  useEffect(() => {
     requestVersion.current++; pendingSearch.current = null;
-    setLoading(false); setPickingId(''); setResults(null); setError(''); setSearchWarning(''); setPageTitle(''); setMore({}); setMoreError(''); setMoreLoading(false); cancelMore();
+    setLoading(false); setPickingId(''); setSelectedItem(null); setResults(null); setError(''); setSearchWarning(''); setPageTitle(''); setMore({}); setMoreError(''); setMoreLoading(false); cancelMore();
     if (source !== 'all' && !mediaSources.some(item => item.id === source)) setSource('all');
   }, [sourceRevision, mediaSources]);
 
@@ -125,6 +144,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setSource(next);
     setLoading(false);
     setPickingId('');
+    setSelectedItem(null);
     setResults(null);
     setError('');
     setSearchWarning('');
@@ -138,6 +158,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setKeyword(value);
     setLoading(false);
     setPickingId('');
+    setSelectedItem(null);
     setResults(null);
     setError('');
     setSearchWarning('');
@@ -211,7 +232,11 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
             }
           }
           if (request !== requestVersion.current) return;
-          await pick({ series_id: resolved.seriesId, series_title: resolved.title || '' });
+          if (splitMode) {
+            setSelectedItem({ series_id: resolved.seriesId, series_title: resolved.title || '' });
+          } else {
+            await pick({ series_id: resolved.seriesId, series_title: resolved.title || '' });
+          }
           return;
         }
         setError(resolved?.error || '未能从分享链接识别到短剧');
@@ -227,6 +252,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     const request = ++requestVersion.current;
     pendingSearch.current = { key, request };
     setPickingId('');
+    setSelectedItem(null);
     setLoading(true);
     setError('');
     setSearchWarning('');
@@ -332,7 +358,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     setLoading(false);
     setPickingId(item.series_id);
     setError('');
-    const buildUpcomingFallback = () => ({
+    const buildUpcomingFallback = () => mergeSeriesMetadata(item, {
       series_id: String(item.series_id),
       series_title: item.series_title,
       cover: item.cover || '',
@@ -354,12 +380,11 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
       const res = await window.electronAPI.searchResolve(item.series_id, { contentType: item.content_type });
       if (request !== requestVersion.current) return;
       if (res && res.success && res.data) {
-        await (viewDetails ? onViewSeries : onSelectSeries)({
-          ...res.data,
+        await (viewDetails ? onViewSeries : onSelectSeries)(mergeSeriesMetadata(item, res.data, {
           cover: res.data.cover || item.cover || '',
           description: [res.data.description, res.data.intro, res.data.series_intro, item.description, item.intro, item.series_intro]
             .find(value => typeof value === 'string' && value.trim())?.trim() || '',
-        });
+        }));
       } else {
         setError((res && res.error) || '拉取分集失败');
       }
@@ -427,17 +452,47 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
     finish();
   };
 
+  useEffect(() => {
+    if (!active || sourcesLoading || !externalSearch?.term || !externalSearch.ts) return;
+    if (externalSearch.ts === lastExternalSearchTs.current) return;
+    lastExternalSearchTs.current = externalSearch.ts;
+    setKeyword(externalSearch.term);
+    void doSearch(externalSearch.term);
+  }, [active, sourcesLoading, externalSearch]);
+
   const matchedCount = results ? results.filter(item => item.relevance < 2).length : 0;
   const contentCount = results ? results.filter(item => item.relevance === 2 && !item.fuzzy).length : 0;
   const fuzzyCount = results ? results.filter(item => item.fuzzy).length : 0;
   const otherCount = results ? results.filter(item => item.relevance > 2 && !item.fuzzy).length : 0;
 
+  const activeSelectedEnriched = (() => {
+    if (!selectedItem) return null;
+    const base = results?.find((r) => String(r.series_id) === String(selectedItem.series_id)) || selectedItem;
+    const extra = metricsById[String(base.series_id)];
+    return extra ? mergeSeriesMetadata(base, extra) : base;
+  })();
+
+  const handleSplitSearchTerm = (term) => {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    setKeyword(clean);
+    void doSearch(clean);
+  };
+
+  const hasSplitWorkspace = splitMode && ((results && results.length > 0) || Boolean(activeSelectedEnriched));
+
   return (
-    <div className="hongguo-card">
+    <div className={`hongguo-card ${splitMode ? 'search-split-shell' : ''}`}>
+      <div className={splitMode ? 'search-split-top' : undefined}>
       <div className="card-header-title">
         <Search size={18} />
         <span>{t("搜索短剧")}</span>
         <label className="source-control">{t("来源")}<select className="input-field" aria-label={t("短剧来源")} value={source} onChange={(e) => switchSource(e.target.value)}><option value="all">{t("全部来源")}</option>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{id.startsWith('custom:') ? label : t(label)}</option>)}</select></label>
+        {splitMode && onSwitchToInput && (
+          <button type="button" className="btn btn-outline btn-sm search-mode-switch-btn" onClick={onSwitchToInput}>
+            {t("粘贴链接 / ID")}
+          </button>
+        )}
       </div>
 
       {sourcesError && <p className="settings-hint" role="status">{t("来源列表更新失败，暂用上次列表；可在设置重新保存来源后重试。")}</p>}
@@ -482,7 +537,11 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
               onClick={() => {
                 setSuggestOpen(false);
                 if (item.seriesId) {
-                  void pick({ series_id: item.seriesId, series_title: item.text, cover: item.cover || '' });
+                  if (splitMode) {
+                    setSelectedItem({ series_id: item.seriesId, series_title: item.text, cover: item.cover || '' });
+                  } else {
+                    void pick({ series_id: item.seriesId, series_title: item.text, cover: item.cover || '' });
+                  }
                 } else {
                   changeKeyword(item.text);
                   void doSearch(item.text);
@@ -495,30 +554,32 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
           ))}
         </div>
       )}
-      <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">{t("支持在线联想与粘贴红果分享短链直达播放；同时匹配本机搜索历史。")}</p>
-      {history.length > 0 && <div className="search-history">
+      {!hasSplitWorkspace && <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">{t("支持在线联想与粘贴红果分享短链直达播放；同时匹配本机搜索历史。")}</p>}
+      {history.length > 0 && (!hasSplitWorkspace) && <div className="search-history">
         <div className="search-history-heading"><span>{t("本机搜索历史")}</span><button type="button" className="btn-chip" onClick={clearHistory}>{t("清除历史")}</button></div>
         <div className="search-history-terms">{history.map((term) => <span className="search-history-term" key={term}><button type="button" className="btn-chip" title={term} onClick={() => { changeKeyword(term); inputRef.current?.focus(); }}>{term}</button><button type="button" className="search-history-remove" aria-label={t(`删除搜索历史：${term}`)} title={t("删除这条搜索历史")} onClick={() => removeHistory(term)}>×</button></span>)}</div>
       </div>}
       {historyError && <p className="search-history-error" role="alert">{t(historyError)}</p>}
-      <p className="settings-hint" style={{ marginTop: 8 }}>
+      {!hasSplitWorkspace && <p className="settings-hint" style={{ marginTop: 8 }}>
         {t(onViewSeries ? '点海报直接播放；详情与下载可单独打开。' : source === 'all' ? '同时搜索所有已启用来源，结果标明来源；选择一部即可查看全部剧集。' : '按剧名查找，选择一部即可查看全部剧集。')}
-      </p>
+      </p>}
 
-      {results === null && !loading && !error && (
-        <div className="search-welcome"><Search size={36} /><h3>{t("好故事，从一个名字开始")}</h3><p>{t("输入完整剧名或关键词，发现你想看的短剧。")}</p></div>
-      )}
       {error && <div className="alert alert-error" role="alert">{t(error)}</div>}
       {searchWarning && <p className="settings-hint" role="status">{t(searchWarning)}{t(" 已显示本次查到的结果。")}</p>}
+      </div>
 
-      {loading && (
+      {results === null && !activeSelectedEnriched && !loading && !error && (
+        <div className="search-welcome"><Search size={36} /><h3>{t("好故事，从一个名字开始")}</h3><p>{t("输入完整剧名或关键词，发现你想看的短剧。")}</p></div>
+      )}
+
+      {loading && !hasSplitWorkspace && (
         <div className="search-loading">
           <RefreshCw size={18} className="spin" />
           <span>{t("正在寻找相关短剧，首次加载可能需要几秒…")}</span>
         </div>
       )}
 
-      {results && results.length === 0 && !loading && !error && (
+      {results && results.length === 0 && !activeSelectedEnriched && !loading && !error && (
         <div className="search-empty">
           <p>{t("没有找到相关短剧")}{t(pageTitle ? `（页面标题：${pageTitle}）` : '')}</p>
           <div className="search-empty-actions">
@@ -531,25 +592,105 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
         </div>
       )}
 
-      {results && results.length > 0 && (
+      {hasSplitWorkspace && (
+        <div className="split-workbench">
+          {results && results.length > 0 && (
+            <div className="split-list-pane">
+              <div className="split-search-summary">
+                {t("找到 ")}{t(matchedCount)}{t(" 部标题匹配")}{t(contentCount ? ` · ${contentCount} 部剧情相关` : '')}{t(fuzzyCount ? ` · ${fuzzyCount} 部补搜` : '')}{t(otherCount ? ` · ${otherCount} 部其他` : '')}
+              </div>
+              <div className="split-list-scroll">
+                {results.map((item) => {
+                  const extra = metricsById[String(item.series_id)];
+                  const enriched = extra ? mergeSeriesMetadata(item, extra) : item;
+                  const ratingText = formatSearchRating(enriched.rating);
+                  const heatText = formatSearchHeat(enriched);
+                  const isSelected = activeSelectedEnriched
+                    && String(activeSelectedEnriched.series_id) === String(item.series_id);
+                  return (
+                    <button
+                      key={`${item.source}:${item.series_id}`}
+                      type="button"
+                      className={`split-list-card ${isSelected ? 'is-active' : ''}`}
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={() => setSelectedItem(enriched)}
+                      title={item.series_title}
+                    >
+                      <div className="split-list-cover">
+                        {item.cover ? (
+                          <img src={item.cover} alt={item.series_title} loading="lazy" />
+                        ) : (
+                          <div className="cover-placeholder"><Film size={20} /></div>
+                        )}
+                      </div>
+                      <div className="split-list-body">
+                        <div className="split-list-title">{item.series_title}</div>
+                        <SeriesCardMeta
+                          item={enriched}
+                          ratingText={ratingText}
+                          heatText={heatText}
+                        />
+                        <div className="split-list-sub">
+                          <span className="badge">{t(mediaSourceLabel(item.source, mediaSources))}</span>
+                          {item.upcoming && <span className="badge-preview">{t(item.preview_badge || '预告')}</span>}
+                          {item.new_release && <span className="badge-new">{t(item.released_today ? '今日上新' : 'App 新剧')}</span>}
+                          {item.upcoming && item.schedule_text ? <span className="search-schedule-text">{item.schedule_text}</span> : null}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {Object.values(more).some(state => state.hasMore) && (
+                <div className="split-list-footer">
+                  <div className="search-more">
+                    <button type="button" className="btn btn-outline btn-sm" disabled={moreLoading} onClick={loadMore}>
+                      {t(moreLoading ? '加载中…' : '加载更多')}
+                    </button>
+                    {moreError && <span role="alert">{t(moreError)}</span>}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {typeof renderDetailPane === 'function' && renderDetailPane(activeSelectedEnriched, {
+            onSearchTerm: handleSplitSearchTerm,
+            onSelectDirectSeries: (item) => setSelectedItem(item),
+          })}
+        </div>
+      )}
+
+      {!splitMode && results && results.length > 0 && (
         <>
           <div className="search-count">{t("找到 ")}{t(matchedCount)}{t(" 部标题匹配短剧")}{t(contentCount ? `，另有 ${contentCount} 部剧情提到该词（排在后面）` : '')}{t(fuzzyCount ? `，另有 ${fuzzyCount} 部补搜结果` : '')}{t(otherCount ? `，另有 ${otherCount} 部来源返回的其他结果（排在后面）` : '')}</div>
           <div className="search-grid">
             {results.map((item) => {
               const extra = metricsById[String(item.series_id)];
-              const enriched = extra ? { ...extra, ...item } : item;
+              const enriched = extra ? mergeSeriesMetadata(item, extra) : item;
               const ratingText = formatSearchRating(enriched.rating);
               const heatText = formatSearchHeat(enriched);
+              const orientLabel = formatOrientationLabel(enriched.vertical);
+              const tagInfo = enriched.tag_info && enriched.tag_info.text ? enriched.tag_info : null;
+              const tagBg = tagInfo ? safeBadgeColor(tagInfo.bg_color) : '';
               return (
               <div className="search-card-item" key={`${item.source}:${item.series_id}`}>
               <button
                 type="button"
                 disabled={pickingId !== ''}
                 className={`search-card ${pickingId === item.series_id ? 'picking' : ''}`}
-                onClick={() => pickingId === '' && pick(item)}
+                onClick={() => pickingId === '' && pick(enriched)}
                 title={`${t(onViewSeries ? '点击播放' : '点击查看并下载')}: ${item.series_title}`}
               >
                 <div className="search-cover">
+                  {tagInfo && (
+                    <span
+                      className="search-tag-badge"
+                      style={tagBg ? { backgroundColor: tagBg, color: '#fff' } : undefined}
+                    >
+                      {tagInfo.text}
+                    </span>
+                  )}
                   {item.cover ? (
                     <img src={item.cover} alt={item.series_title} loading="lazy" />
                   ) : (
@@ -557,15 +698,15 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                       <Film size={22} />
                     </div>
                   )}
+                  {orientLabel && <span className="search-orient-badge">{t(orientLabel)}</span>}
                 </div>
                 <div className="search-card-body">
                   <div className="search-card-title">{item.series_title}</div>
-                  {(ratingText || heatText) && (
-                    <div className="search-card-metrics">
-                      {ratingText && <span className="badge-rating" title={t("评分")}>★ {translateMetric(ratingText)}</span>}
-                      {heatText && <span className="badge-heat" title={t("热度")}>{translateMetric(heatText)}</span>}
-                    </div>
-                  )}
+                  <SeriesCardMeta
+                    item={enriched}
+                    ratingText={ratingText}
+                    heatText={heatText}
+                  />
                   <div className="search-card-sub">
                     {pickingId === item.series_id ? (
                       <>
@@ -576,7 +717,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                   </div>
                 </div>
               </button>
-              {onViewSeries && <button className="mobile-drama-details" disabled={pickingId !== ''} aria-label={t(`详情与下载：${item.series_title}`)} onClick={() => pick(item, true)}>{t("详情与下载")}</button>}
+              {onViewSeries && <button className="mobile-drama-details" disabled={pickingId !== ''} aria-label={t(`详情与下载：${item.series_title}`)} onClick={() => pick(enriched, true)}>{t("详情与下载")}</button>}
               </div>
               );
             })}

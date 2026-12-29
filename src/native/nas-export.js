@@ -237,23 +237,165 @@ async function fetchPoster(value) {
   return Buffer.from(response.data);
 }
 
-async function prepareOnce(destination, series, { metadataFetcher, posterFetcher }) {
+function formatIntroDuration(rawSeconds) {
+  const sec = Number(rawSeconds);
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const totalSec = Math.round(sec);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) return `${hours}小时${minutes}分${seconds}秒`;
+  if (minutes > 0) return `${minutes}分${seconds}秒`;
+  return `${seconds}秒`;
+}
+
+function formatIntroPublishedAt(value) {
+  if (value == null || value === '') return '';
+  let ms = NaN;
+  if (typeof value === 'number' || /^\d+$/.test(String(value).trim())) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num > 0) ms = num < 1e12 ? num * 1000 : num;
+  } else {
+    const str = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str)) return str.slice(0, 16);
+    ms = Date.parse(str);
+  }
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+function isPresent(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+function mergeMetadataPreserve(...sources) {
+  const out = {};
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [key, value] of Object.entries(src)) {
+      if (isPresent(value) || !(key in out)) out[key] = value;
+    }
+  }
+  return out;
+}
+
+function formatSeriesIntroText(metadata = {}) {
+  const lines = [];
+  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const title = clean(metadata.series_title || metadata.title);
+  if (title) lines.push(`剧名：${title}`);
+
+  const rawTags = [];
+  if (Array.isArray(metadata.tags)) rawTags.push(...metadata.tags);
+  else if (typeof metadata.tags === 'string') rawTags.push(...metadata.tags.split(/[,，、/|]+/));
+  if (typeof metadata.category === 'string') rawTags.push(...metadata.category.split(/[,，、/|]+/));
+  const tags = [...new Set(rawTags.map(clean).filter(Boolean))];
+  if (tags.length) lines.push(`类型：${tags.join(' / ')}`);
+
+  const author = clean(metadata.copyright || metadata.author);
+  if (author) lines.push(`作者：${author}`);
+
+  const producer = clean(metadata.producer || metadata.studio);
+  if (producer) lines.push(`出品方：${producer}`);
+
+  const roles = [];
+  if (Array.isArray(metadata.celebrities)) {
+    for (const item of metadata.celebrities) {
+      const role = clean(item?.role_name || item?.role || item?.character_name);
+      if (role && !roles.includes(role)) roles.push(role);
+    }
+  } else if (typeof metadata.roles === 'string') {
+    for (const r of metadata.roles.split(/[,，、/]+/).map(clean).filter(Boolean)) {
+      if (!roles.includes(r)) roles.push(r);
+    }
+  }
+  if (roles.length) lines.push(`角色：${roles.join(' / ')}`);
+
+  const totalRaw = Number(metadata.total ?? metadata.episode_count ?? (Array.isArray(metadata.episodes) ? metadata.episodes.length : 0));
+  if (Number.isFinite(totalRaw) && totalRaw > 0) lines.push(`总集数：${Math.round(totalRaw)}`);
+
+  const playRaw = metadata.play_count ?? metadata.series_play_cnt;
+  if (playRaw !== null && playRaw !== undefined && String(playRaw).trim() !== '') {
+    const playNum = Number(playRaw);
+    lines.push(`播放量：${Number.isFinite(playNum) && playNum >= 0 ? Math.round(playNum) : clean(playRaw)}`);
+  }
+
+  const favRaw = metadata.favorite_count ?? metadata.series_favorite_count;
+  if (favRaw !== null && favRaw !== undefined && String(favRaw).trim() !== '') {
+    const favNum = Number(favRaw);
+    lines.push(`收藏量：${Number.isFinite(favNum) && favNum >= 0 ? Math.round(favNum) : clean(favRaw)}`);
+  }
+
+  let durationSec = Number(metadata.duration);
+  if ((!Number.isFinite(durationSec) || durationSec <= 0) && Array.isArray(metadata.episodes)) {
+    const summed = metadata.episodes.reduce((sum, ep) => sum + (Number(ep?.duration) > 0 ? Number(ep.duration) : 0), 0);
+    if (summed > 0) durationSec = summed;
+  }
+  const durationText = formatIntroDuration(durationSec);
+  if (durationText) lines.push(`总时长：${durationText}`);
+
+  const publishedText = formatIntroPublishedAt(metadata.published_at ?? metadata.first_visible_time ?? metadata.create_time);
+  if (publishedText) lines.push(`上线时间：${publishedText}`);
+
+  const recordNumber = clean(metadata.record_number);
+  if (recordNumber) lines.push(`备案号：${recordNumber}`);
+
+  const description = typeof metadata.description === 'string'
+    ? metadata.description.trim()
+    : (typeof metadata.intro === 'string' ? metadata.intro.trim() : '');
+  if (description) {
+    lines.push('简介：');
+    lines.push(description);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+async function prepareOnce(destination, series, { metadataFetcher, posterFetcher, appDetailFetcher, appSearchFetcher }) {
   const directory = destination.directory, warnings = [];
   const tvshow = await readTvshowIdentity(directory, destination.seriesId);
   if (tvshow.exists && !tvshow.matches)
     throw new Error('所选目录已有其他或无法确认归属的剧集资料，请为本剧选择单独的文件夹');
   readNasIndex(path.join(directory, NAS_INDEX), destination.seriesId);
-  let metadata = series;
+  let metadata = { ...series };
   if (/^\d{6,30}$/.test(destination.seriesId)) {
-    try { const fresh = await metadataFetcher(destination.seriesId); if (fresh?.success) metadata = { ...series, ...fresh }; }
-    catch (_) { /* Missing source fields are reported below without blocking videos. */ }
+    try {
+      const fresh = await metadataFetcher(destination.seriesId);
+      if (fresh?.success) metadata = mergeMetadataPreserve(metadata, fresh);
+    } catch (_) { /* Missing source fields are reported below without blocking videos. */ }
+
+    const needsAppDetail = !isPresent(metadata.duration)
+      || metadata.play_count == null
+      || !isPresent(metadata.tags)
+      || !isPresent(metadata.celebrities)
+      || !isPresent(metadata.record_number);
+    if (needsAppDetail && typeof appDetailFetcher === 'function') {
+      try {
+        const appDetail = await appDetailFetcher(destination.seriesId);
+        if (appDetail) metadata = mergeMetadataPreserve(metadata, appDetail);
+      } catch (_) {}
+    }
+
+    if (!isPresent(metadata.copyright) && isPresent(metadata.series_title) && typeof appSearchFetcher === 'function') {
+      try {
+        const searched = await appSearchFetcher(String(metadata.series_title), { page: 1, deadline: Date.now() + 4000 });
+        const matched = Array.isArray(searched?.results)
+          ? searched.results.find(item => String(item?.series_id) === String(destination.seriesId))
+          : null;
+        if (matched) metadata = mergeMetadataPreserve(metadata, matched);
+      } catch (_) {}
+    }
   }
   const description = typeof metadata.description === 'string' ? metadata.description.trim() : '';
   const plot = description ? `\n  <plot>${xml(description)}</plot>` : '';
   const nfo = `<?xml version="1.0" encoding="UTF-8"?>\n<tvshow>\n  <title>${xml(series.series_title)}</title>${plot}\n  <uniqueid type="hongguo" default="true">${xml(destination.seriesId)}</uniqueid>\n</tvshow>\n`;
   await writeTvshowIdentity(directory, destination.seriesId, nfo);
   if (description) {
-    await writeMissing(path.join(directory, '简介.txt'), `${series.series_title}\n\n${description}\n`);
+    await writeMissing(path.join(directory, '简介.txt'), formatSeriesIntroText(metadata));
   } else warnings.push('来源暂未提供剧情简介，可再次点击补齐简介与剧集资料');
   try {
     const existing = await Promise.all(['jpg', 'png', 'webp'].map(ext => fsp.lstat(path.join(directory, `poster.${ext}`)).then(stat => stat.isFile() && !stat.isSymbolicLink() && stat.size > 0).catch(error => {
@@ -271,7 +413,19 @@ async function prepareOnce(destination, series, { metadataFetcher, posterFetcher
   return warnings;
 }
 
-async function prepareNasExport({ root, folderName, series, createFolder = false }, { metadataFetcher = fetchPublicDetails, posterFetcher = fetchPoster } = {}) {
+async function prepareNasExport({ root, folderName, series, createFolder = false }, {
+  metadataFetcher = fetchPublicDetails,
+  posterFetcher = fetchPoster,
+  appDetailFetcher,
+  appSearchFetcher,
+} = {}) {
+  const defaultLive = metadataFetcher === fetchPublicDetails;
+  const resolvedAppDetail = appDetailFetcher !== undefined
+    ? appDetailFetcher
+    : (defaultLive ? (sid => require('./app-source').fetchAppEpisodeList(sid)) : null);
+  const resolvedAppSearch = appSearchFetcher !== undefined
+    ? appSearchFetcher
+    : (defaultLive ? ((kw, opts) => require('./hongguo-app-search').searchApp(kw, opts)) : null);
   if (typeof root !== 'string' || !path.isAbsolute(root) || !folderName || path.basename(folderName) !== folderName ||
       folderName.length > 255 || folderName === '.' || folderName === '..' || /[\u0000-\u001f\u007f]/.test(folderName) ||
       typeof createFolder !== 'boolean') throw new Error('NAS 目录或文件夹名称无效');
@@ -286,7 +440,12 @@ async function prepareNasExport({ root, folderName, series, createFolder = false
   destination.directory = await fsp.realpath(await directoryAt(destination));
   destination.directoryIdentity = directoryIdentity(destination.directory);
   const warnings = await serializePrepare(destination.directory, () =>
-    prepareOnce(destination, series, { metadataFetcher, posterFetcher }));
+    prepareOnce(destination, series, {
+      metadataFetcher,
+      posterFetcher,
+      appDetailFetcher: resolvedAppDetail,
+      appSearchFetcher: resolvedAppSearch,
+    }));
   return { destination, warnings };
 }
 
@@ -364,6 +523,6 @@ async function copyNasEpisode(task, destination) {
   return { copied, path: files.video };
 }
 
-module.exports = { prepareNasExport, inspectNasEpisode, copyNasEpisode, nasEpisodeFilename, checkNasDirectory: directoryAt,
+module.exports = { prepareNasExport, formatSeriesIntroText, inspectNasEpisode, copyNasEpisode, nasEpisodeFilename, checkNasDirectory: directoryAt,
   nasDirectoryIdentityCurrent: destination => directoryIdentityCurrent(destination.root, destination.rootIdentity)
     && directoryIdentityCurrent(destination.directory, destination.directoryIdentity) };

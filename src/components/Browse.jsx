@@ -9,6 +9,16 @@ import { isSubmitKey, parseEpisodeRange } from './episodeRange';
 import { rememberCatalogTitles } from '../searchHistory';
 import { applyTasteFilter } from './tasteFilter.mjs';
 import SeriesQuickActions from './SeriesQuickActions';
+import SeriesMetaBlock from './SeriesMetaBlock';
+import SeriesCardMeta from './SeriesCardMeta';
+import SeriesSplitDetailPane from './SeriesSplitDetailPane';
+import {
+  formatMetricCount,
+  formatOrientationLabel,
+  mergeSeriesMetadata,
+  pickDownloadSeriesMeta,
+  safeBadgeColor,
+} from './metadataFormat.mjs';
 
 const PAGE_CACHE_TTL_MS = 60_000;
 const LIST_TIMEOUT_MS = 25_000;
@@ -54,6 +64,17 @@ function writePersistedPage(key, page) {
 function Browse({ onNavigate, active = true }) {
   useLanguage();
   const mobile = window.electronAPI.platform === 'android';
+  const [isWideDesktop, setIsWideDesktop] = useState(() => (
+    !mobile && typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth >= 960
+  ));
+  useEffect(() => {
+    if (mobile || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const onResize = () => setIsWideDesktop(typeof window.innerWidth === 'number' && window.innerWidth >= 960);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [mobile]);
+  const splitMode = !mobile && isWideDesktop;
+  const [selectedSeries, setSelectedSeries] = useState(null);
   const FilterContainer = mobile ? 'details' : 'div';
   const [selectingDownloads, setSelectingDownloads] = useState(false);
   const [source, setSource] = useState('hongguo');
@@ -87,6 +108,7 @@ function Browse({ onNavigate, active = true }) {
   const [rangeInput, setRangeInput] = useState('');
   const [rangeError, setRangeError] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(new Set());
+  const [showEpisodeSocial, setShowEpisodeSocial] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const detailRequest = useRef(0);
   const listRequest = useRef(0);
@@ -457,6 +479,11 @@ function Browse({ onNavigate, active = true }) {
     setSelectedIdx(new Set());
     setRangeInput('');
     setRangeError('');
+    const seriesId = String(item.series_id);
+    const isHongguoSeries = /^\d{6,30}$/.test(seriesId) && (!item.source || item.source === 'hongguo');
+    const publicPromise = !play && isHongguoSeries && typeof window.electronAPI?.getPublicDetails === 'function'
+      ? window.electronAPI.getPublicDetails(seriesId).catch(() => null)
+      : null;
     try {
       const res = await window.electronAPI.searchResolve(item.series_id, { contentType: item.content_type });
       if (request !== detailRequest.current) return;
@@ -486,9 +513,34 @@ function Browse({ onNavigate, active = true }) {
         progress: statusMap[ep.vid_index] ? statusMap[ep.vid_index].progress : 0,
         fileUrl: statusMap[ep.vid_index] ? statusMap[ep.vid_index].fileUrl : null,
       }));
-      setDetail({ ...data, episodes, completedCount: episodes.filter((e) => e.status === 'completed').length });
+      setDetail(mergeSeriesMetadata(item, data, {
+        episodes,
+        completedCount: episodes.filter((e) => e.status === 'completed').length,
+      }));
       // 默认全选未下载的免费公开集（跳过海外会员付费集 account_locked，防手滑批量抓取封号）
       setSelectedIdx(new Set(episodes.filter((e) => !e.locked && !e.account_locked && e.status !== 'completed').map((e) => e.vid_index)));
+      if (publicPromise) {
+        publicPromise.then((pub) => {
+          if (!pub?.success || request !== detailRequest.current) return;
+          const patch = {
+            ...(pub.favorite_count != null ? { favorite_count: pub.favorite_count } : {}),
+            ...(pub.published_at ? { published_at: pub.published_at } : {}),
+            ...(pub.record_number ? { record_number: pub.record_number } : {}),
+            ...(Array.isArray(pub.celebrities) && pub.celebrities.length ? { celebrities: pub.celebrities } : {}),
+            ...(pub.like_count != null ? { like_count: pub.like_count } : {}),
+            ...(pub.rating != null ? { rating: pub.rating } : {}),
+            ...(pub.copyright ? { copyright: pub.copyright } : {}),
+            ...(pub.duration ? { duration: pub.duration } : {}),
+            ...(pub.play_count != null ? { play_count: pub.play_count } : {}),
+            ...(pub.tag_info ? { tag_info: pub.tag_info } : {}),
+            ...(typeof pub.vertical === 'boolean' ? { vertical: pub.vertical } : {}),
+            ...(pub.description ? { description: pub.description } : {}),
+          };
+          if (Object.keys(patch).length) {
+            setDetail((prev) => (prev && String(prev.series_id) === seriesId ? mergeSeriesMetadata(prev, patch) : prev));
+          }
+        });
+      }
     } catch (e) {
       if (request === detailRequest.current) showToast('打开失败: ' + e.message, 'error');
     } finally {
@@ -524,6 +576,7 @@ function Browse({ onNavigate, active = true }) {
         seriesId: detail.series_id,
         seriesTitle: detail.series_title,
         episodes: eps,
+        seriesMeta: pickDownloadSeriesMeta(detail),
       });
       if (res && res.success) {
         showToast(`已加入下载队列：${res.count} 集`);
@@ -576,6 +629,21 @@ function Browse({ onNavigate, active = true }) {
     else if (sortOrder === 'episodes-asc') list = [...list].sort((a, b) => (Number(a.episode_count) || 9999) - (Number(b.episode_count) || 9999));
     return list;
   }, [completion, hasTasteRules, results, sortOrder, tasteFilterOn, tastePrefs]);
+
+  // 宽屏工作台：新片单加载完成且当前未选中（或已选剧不在当前片单）时默认自动选中第 1 部
+  useEffect(() => {
+    if (!splitMode) return;
+    if (!visibleResults.length) {
+      if (!loading && results.length === 0) setSelectedSeries(null);
+      return;
+    }
+    setSelectedSeries((prev) => {
+      if (prev && visibleResults.some((item) => String(item.series_id) === String(prev.series_id))) {
+        return prev;
+      }
+      return visibleResults[0];
+    });
+  }, [splitMode, visibleResults, loading, results.length]);
   // Keep the label and navigation anchored to the cards that actually loaded.
   const displayedPage = meta.page || page;
   const totalPages = meta.totalPages || 0;
@@ -594,10 +662,11 @@ function Browse({ onNavigate, active = true }) {
   }, [totalPages, displayedPage]);
 
   return (
-    <div className="browse-container">
+    <div className={`browse-container ${splitMode ? 'is-split-workbench' : ''}`}>
+      <div className={splitMode ? 'browse-top-compact' : undefined}>
       <div className="browse-header">
         <div className="browse-title" hidden={mobile}>
-          <div><h2>{t("发现短剧")}</h2><p className="page-description">{t("挑一部喜欢的，让故事继续。")}</p></div>
+          <div><h2>{t("发现短剧")}</h2>{!splitMode && <p className="page-description">{t("挑一部喜欢的，让故事继续。")}</p>}</div>
         </div>
         <div className="browse-header-right">
           {(!mobile || mediaSources.length > 1) && <label className="source-control">{t("来源")}<select className="input-field" aria-label={t("短剧来源")} value={source} onChange={(e) => switchSource(e.target.value)}>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{id.startsWith('custom:') ? label : t(label)}</option>)}</select></label>}
@@ -611,8 +680,8 @@ function Browse({ onNavigate, active = true }) {
         </div>
       </div>
 
-      {!mobile && <p className="browse-source-note">{t("点击分类或题材即可换一批，再点当前分类也能继续换；四个热播榜按来源热度顺序展示。")}{t(appCatalog && '“刷新片单”重新获取第一页。')}</p>}
-      {!mobile && source === 'hongguo' && <p className="browse-source-note">{t("App 与官网的榜单、题材划分可能不同。")}</p>}
+      {!mobile && !splitMode && <p className="browse-source-note">{t("点击分类或题材即可换一批，再点当前分类也能继续换；四个热播榜按来源热度顺序展示。")}{t(appCatalog && '“刷新片单”重新获取第一页。')}</p>}
+      {!mobile && !splitMode && source === 'hongguo' && <p className="browse-source-note">{t("App 与官网的榜单、题材划分可能不同。")}</p>}
       {refreshNotice && <p className="browse-source-note" role="status">{t(refreshNotice)}</p>}
 
       {/* 分类 tab */}
@@ -688,6 +757,7 @@ function Browse({ onNavigate, active = true }) {
       </div>
       {mobile && <p className="browse-source-note">{t("再点分类或题材可换一批；热播榜保持来源热度顺序。App与官网片单可能不同。")}</p>}
       </FilterContainer>
+      </div>
       {!loading && !error && results.length > 0 && visibleResults.length === 0 && (
         <div className="browse-filter-empty" role="status">
           <p>
@@ -710,10 +780,94 @@ function Browse({ onNavigate, active = true }) {
 
       {loading && results.length === 0 ? (
         <div className="browse-loading-state" role="status"><div className="browse-loading"><RefreshCw size={18} className="spin" /><span>{t("正在加载")}{t(categories.find((item) => item.slug === category)?.label || '短剧')}…</span><button className="btn btn-outline btn-sm" onClick={cancelList}>{t("取消加载")}</button></div><div className="poster-skeletons" aria-hidden="true">{t(Array.from({ length: 5 }, (_, i) => <div className="poster-skeleton" key={i}><div /><span /><span /></div>))}</div></div>
+      ) : splitMode ? (
+        <div className="split-workbench">
+          <div className="split-list-pane">
+            <div className="split-list-scroll">
+              {visibleResults.map((item) => {
+                const dl = downloadedMap[String(item.series_id)];
+                const isSelected = selectedSeries && String(selectedSeries.series_id) === String(item.series_id);
+                return (
+                  <button
+                    key={item.series_id}
+                    type="button"
+                    className={`split-list-card ${isSelected ? 'is-active' : ''}`}
+                    aria-current={isSelected ? 'true' : undefined}
+                    onClick={() => setSelectedSeries(item)}
+                    title={item.series_title}
+                  >
+                    <div className="split-list-cover">
+                      {item.rank > 0 && <span className="split-list-rank-badge">#{item.rank}</span>}
+                      {item.cover ? (
+                        <img src={item.cover} alt={item.series_title} loading="lazy" />
+                      ) : (
+                        <div className="cover-placeholder"><Film size={20} /></div>
+                      )}
+                      {dl && dl.completed > 0 && (
+                        <span className="split-list-dl-badge">
+                          <Check size={10} /> {dl.completed}/{dl.total}
+                        </span>
+                      )}
+                    </div>
+                    <div className="split-list-body">
+                      <div className="split-list-title">{item.series_title}</div>
+                      <SeriesCardMeta item={item} heatText={item.heat || ''} />
+                      {(item.completion_status === 'completed' || item.completion_status === 'ongoing') && (
+                        <div className="split-list-sub">
+                          <span>{t(item.completion_status === 'completed' ? '已完结' : '更新中')}</span>
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(totalPages > 1 || (!totalPages && (displayedPage > 1 || meta.hasMore))) && (
+              <div className="split-list-footer">
+                {totalPages > 1 ? (
+                  <div className="browse-pager">
+                    <button className="pager-item" aria-label={t("上一页")} disabled={displayedPage <= 1 || meta.cursorExpired} onClick={() => gotoPage(displayedPage - 1)}>‹</button>
+                    {pageNumbers.map((n, i) => (
+                      <React.Fragment key={n}>
+                        {i > 0 && n - pageNumbers[i - 1] > 1 && <span className="pager-gap">…</span>}
+                        <button
+                          className={`pager-item ${n === displayedPage ? 'active' : ''}`}
+                          disabled={meta.cursorExpired}
+                          onClick={() => gotoPage(n)}
+                        >
+                          {t(n)}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                    <button className="pager-item" aria-label={t("下一页")} disabled={displayedPage >= totalPages || meta.cursorExpired} onClick={() => gotoPage(displayedPage + 1)}>›</button>
+                  </div>
+                ) : (
+                  <div className="browse-pager">
+                    <button className="pager-item" disabled={displayedPage <= 1 || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage - 1)}>{t("上一页")}</button>
+                    <span>{t("第 {0} 页", [displayedPage])}</span>
+                    <button className="pager-item" disabled={!meta.hasMore || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage + 1)}>{t("下一页")}</button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <SeriesSplitDetailPane
+            series={selectedSeries}
+            active={active}
+            onNavigate={onNavigate}
+            onToast={showToast}
+            onDownloaded={() => void loadDownloadedMap(results.map((item) => item.series_id))}
+          />
+        </div>
       ) : (
         <div className="browse-grid">
           {visibleResults.map((item) => {
             const dl = downloadedMap[String(item.series_id)];
+            const orientLabel = formatOrientationLabel(item.vertical);
+            const tagInfo = item.tag_info && item.tag_info.text ? item.tag_info : null;
+            const tagBg = tagInfo ? safeBadgeColor(tagInfo.bg_color) : '';
             return (
               <div className="browse-card-item" key={item.series_id}>
               <button
@@ -725,6 +879,14 @@ function Browse({ onNavigate, active = true }) {
               >
                 <div className="browse-cover">
                   {item.rank > 0 && <span className="browse-rank-badge">{t("榜单第 {0} 名", [item.rank])}</span>}
+                  {!item.rank && tagInfo && (
+                    <span
+                      className="browse-tag-badge"
+                      style={tagBg ? { backgroundColor: tagBg, color: '#fff' } : undefined}
+                    >
+                      {tagInfo.text}
+                    </span>
+                  )}
                   {item.cover ? (
                     <img src={item.cover} alt={item.series_title} loading="lazy" />
                   ) : (
@@ -732,6 +894,9 @@ function Browse({ onNavigate, active = true }) {
                   )}
                   {(item.episode_label || item.episode_count > 0) && (
                     <span className="browse-ep-badge">{t(item.episode_label || `${item.episode_count} 集`)}</span>
+                  )}
+                  {orientLabel && (
+                    <span className="browse-orient-badge">{t(orientLabel)}</span>
                   )}
                   {dl && dl.completed > 0 && (
                     <span className="browse-dl-badge">
@@ -745,16 +910,9 @@ function Browse({ onNavigate, active = true }) {
                   </div>
                 </div>
                 <div className="browse-card-title">{item.series_title}</div>
+                <SeriesCardMeta item={item} heatText={item.heat || ''} />
                 {item.completion_status === 'completed' && <div className="browse-completion-label">{t("已完结")}</div>}
                 {item.completion_status === 'ongoing' && <div className="browse-completion-label">{t("更新中")}</div>}
-                {item.heat && <div className="browse-card-heat">{translateMetric(item.heat)}</div>}
-                {item.tags && item.tags.length > 0 && (
-                  <div className="browse-card-tags">
-                    {item.tags.slice(0, 2).map((tag) => (
-                      <span key={tag} className="browse-tag">{translateMetric(tag)}</span>
-                    ))}
-                  </div>
-                )}
               </button>
               {!mobile && (
                 <div className="browse-card-quick-actions">
@@ -785,8 +943,8 @@ function Browse({ onNavigate, active = true }) {
         </div>
       )}
 
-      {/* 分页 */}
-      {totalPages > 1 && (
+      {/* 分页（仅非双栏模式显示在页面底部） */}
+      {!splitMode && totalPages > 1 && (
         <div className="browse-pager">
           <button className="pager-item" aria-label={t("上一页")} disabled={displayedPage <= 1 || meta.cursorExpired} onClick={() => gotoPage(displayedPage - 1)}>‹</button>
           {pageNumbers.map((n, i) => (
@@ -805,10 +963,10 @@ function Browse({ onNavigate, active = true }) {
         </div>
       )}
 
-      {!totalPages && (displayedPage > 1 || meta.hasMore) && <div className="browse-pager"><button className="pager-item" disabled={displayedPage <= 1 || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage - 1)}>{t("上一页")}</button><span>{t("第 {0} 页", [displayedPage])}</span><button className="pager-item" disabled={!meta.hasMore || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage + 1)}>{t("下一页")}</button></div>}
+      {!splitMode && !totalPages && (displayedPage > 1 || meta.hasMore) && <div className="browse-pager"><button className="pager-item" disabled={displayedPage <= 1 || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage - 1)}>{t("上一页")}</button><span>{t("第 {0} 页", [displayedPage])}</span><button className="pager-item" disabled={!meta.hasMore || loading || meta.cursorExpired} onClick={() => gotoPage(displayedPage + 1)}>{t("下一页")}</button></div>}
 
-      {/* ===== 剧集详情抽屉 ===== */}
-      {(detail || detailLoading) && (
+      {/* ===== 剧集详情抽屉（窄屏 / 移动端兼容） ===== */}
+      {!splitMode && (detail || detailLoading) && (
         <div className="browse-drawer-mask" onClick={closeDetail}>
           <div className="browse-drawer" role="dialog" aria-modal="true" aria-label={t("剧集详情")} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
             <div className="browse-drawer-head">
@@ -836,6 +994,16 @@ function Browse({ onNavigate, active = true }) {
                     <div className="browse-drawer-meta">
                       <div className="browse-drawer-count">
                         {t(mediaSourceLabel(detail.series_id, mediaSources))}{t(" · 共 ")}{t(detail.total)}{t(" 集 · 已下载 ")}<b>{t(detail.completedCount)}</b>{t(" 集")}</div>
+                      <SeriesMetaBlock
+                        detail={detail}
+                        onSearchTerm={(term) => {
+                          closeDetail();
+                          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                            window.dispatchEvent(new CustomEvent('hongguo-search-term', { detail: { term }, cancelable: true }));
+                          }
+                        }}
+                        onFeedback={(text, type) => showToast(text, type)}
+                      />
                       <SeriesQuickActions
                         seriesId={detail.series_id}
                         title={detail.series_title}
@@ -883,7 +1051,18 @@ function Browse({ onNavigate, active = true }) {
                   {mobile && detail.description && <details className="mobile-drama-description"><summary>{t("剧情简介")}</summary><p>{detail.description}</p></details>}
                   {mobile && <p className="browse-drawer-sub">{t(selectingDownloads ? '点选需要下载的集数' : '点选集数直接播放，已下载视频优先从本机播放')}</p>}
 
-                  <div className="browse-eps">
+                  <div className="browse-eps-toolbar">
+                    <label className="browse-eps-social-toggle">
+                      <input
+                        type="checkbox"
+                        checked={showEpisodeSocial}
+                        onChange={(e) => setShowEpisodeSocial(e.target.checked)}
+                      />
+                      <span>{t("显示点赞评论")}</span>
+                    </label>
+                  </div>
+
+                  <div className={`browse-eps ${showEpisodeSocial ? 'browse-eps-with-social' : ''}`}>
                     {detail.episodes.map((ep) => (
                       <button
                         disabled={ep.locked === true}
@@ -893,7 +1072,14 @@ function Browse({ onNavigate, active = true }) {
                         onClick={() => mobile && !selectingDownloads ? playNow(ep.vid_index) : toggleIdx(ep.vid_index)}
                         title={(ep.locked ? t('需在来源平台解锁') : ep.title || t(`第 ${ep.vid_index} 集`))}
                       >
-                        <span className="ep-num">{t(ep.vid_index)}</span>{ep.locked && <span className="ep-lock-label">{t("锁定")}</span>}
+                        <span className="ep-num">{t(ep.vid_index)}</span>
+                        {showEpisodeSocial && (ep.like_count != null || ep.comment_count != null) && (
+                          <span className="ep-social-stats">
+                            {ep.like_count != null && <span title={t("点赞数")}>♥{formatMetricCount(ep.like_count)}</span>}
+                            {ep.comment_count != null && <span title={t("评论数")}>💬{formatMetricCount(ep.comment_count)}</span>}
+                          </span>
+                        )}
+                        {ep.locked && <span className="ep-lock-label">{t("锁定")}</span>}
                         {ep.status === 'completed' && <Check size={11} className="ep-badge" />}
                         {(!mobile || selectingDownloads) && selectedIdx.has(ep.vid_index) && <span className="ep-pick-dot" />}
                       </button>
