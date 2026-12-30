@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { t, translateMetric, useLanguage } from '../i18n';
+import { formatMonthDay, t, translateMetric, translateSeasonLabel, useLanguage } from '../i18n';
 import { Calendar, Film, Play, RefreshCw } from './icons';
 import SeriesDetailDrawer from './SeriesDetailDrawer';
 import {
@@ -8,6 +8,7 @@ import {
   formatFavoriteText,
   formatPlayCountText,
   formatEpisodeText,
+  patchCardPublicMetrics,
 } from './seriesMetrics.mjs';
 import './Browse.css';
 import './NewDramas.css';
@@ -92,6 +93,36 @@ export default function NewDramas({ active = true, onNavigate }) {
 
   const showNotice = useCallback((text, type = 'info', showLogin = false) => {
     setNotice(text ? { text, type, showLogin } : null);
+  }, []);
+
+  const handlePublicDetails = useCallback((seriesId, pub) => {
+    const targetId = String(seriesId || '');
+    if (!targetId || !pub?.success) return;
+    const patchList = (list) => {
+      let changed = false;
+      const next = list.map((row) => {
+        if (String(row?.series_id) !== targetId) return row;
+        const updated = patchCardPublicMetrics(row, pub);
+        if (updated !== row) changed = true;
+        return updated;
+      });
+      return changed ? next : list;
+    };
+    setRecItems(prev => patchList(prev));
+    setResItems(prev => patchList(prev));
+    setCalUnscheduled(prev => patchList(prev));
+    setCalUndatedReleased(prev => patchList(prev));
+    setCalDays(prev => {
+      let changed = false;
+      const next = prev.map((day) => {
+        if (!Array.isArray(day?.items)) return day;
+        const patched = patchList(day.items);
+        if (patched === day.items) return day;
+        changed = true;
+        return { ...day, items: patched };
+      });
+      return changed ? next : prev;
+    });
   }, []);
 
   // 同步当前登录态与已预约集合
@@ -382,11 +413,11 @@ export default function NewDramas({ active = true, onNavigate }) {
     const scheduleLabel = isUpcoming
       ? [
           t('待上线'),
-          item.publish_time_text ? t('预计 {0} 上线', [item.publish_time_text]) : (item.schedule_text ? t(item.schedule_text) : ''),
+          item.publish_time_text ? t('预计 {0} 上线', [formatMonthDay(item.publish_time_text)]) : (item.schedule_text ? t(item.schedule_text) : ''),
         ].filter(Boolean).join(' · ')
       : [
           t('已上线'),
-          item.publish_time_text ? `${item.publish_time_text}` : '',
+          formatMonthDay(item.publish_time_text),
         ].filter(Boolean).join(' · ');
 
     return (
@@ -550,7 +581,7 @@ export default function NewDramas({ active = true, onNavigate }) {
                   const favText = formatFavoriteText(item.favorite_count);
                   const epText = formatEpisodeText(item);
                   const coverMetric = heatText || playText;
-                  const topBadge = item.season_badge || (item.released_today ? t('今日上新') : '');
+                  const topBadge = (item.season_badge ? translateSeasonLabel(item.season_badge) : '') || (item.released_today ? t('今日上新') : '');
                   return (
                     <div className="new-drama-card-item" key={item.series_id}>
                       <button type="button" className="new-drama-card" onClick={() => setDetailSeries(item)} title={item.series_title}>
@@ -715,7 +746,7 @@ export default function NewDramas({ active = true, onNavigate }) {
                           }}
                         >
                           <span className="day-week">{label}</span>
-                          <span className="day-md">{day.md}</span>
+                          <span className="day-md">{formatMonthDay(day.md)}</span>
                           <span className="day-count">{t('{0} 部', [day.count])}</span>
                         </button>
                       );
@@ -787,7 +818,7 @@ export default function NewDramas({ active = true, onNavigate }) {
                   )}
                 </section>
               )}
-              <p className="browse-source-note">{t('按北京时间整理近期上新与待上线排期；部分剧集暂未公布具体上线时间。')}{calTodayKey ? `（${t('今日')} ${calTodayKey}）` : ''}</p>
+              <p className="browse-source-note">{t('按北京时间整理近期上新与待上线排期；部分剧集暂未公布具体上线时间。')}{calTodayKey ? t('（今日 {0}）', [calTodayKey]) : ''}</p>
             </>
           )}
         </>
@@ -858,6 +889,7 @@ export default function NewDramas({ active = true, onNavigate }) {
         onClose={() => setDetailSeries(null)}
         onNavigate={onNavigate}
         onToast={(text, type) => showNotice(text, type === 'error' ? 'error' : 'info')}
+        onPublicDetails={handlePublicDetails}
       />
     </section>
   );
